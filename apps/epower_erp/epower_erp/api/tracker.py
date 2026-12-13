@@ -148,4 +148,26 @@ def get_so_line_tracker_detail(tracker_name: str) -> dict[str, Any]:
         }
         for row in (tracker_doc.get("bom_review_logs") or [])
     ]
+    active_bom_name = payload["linked_documents"].get("bom")
+    payload["active_bom_info"] = (
+        frappe.db.get_value(
+            "BOM",
+            active_bom_name,
+            [
+                "name",
+                "docstatus",
+                "epower_revision_no",
+                "epower_bom_review_status",
+                "epower_revision_note",
+                "epower_previous_bom",
+                "epower_reject_reason",
+                "quantity",
+                "uom",
+                "owner",
+            ],
+            as_dict=True,
+        )
+        if active_bom_name and frappe.db.exists("BOM", active_bom_name)
+        else None
+    )
     return payload

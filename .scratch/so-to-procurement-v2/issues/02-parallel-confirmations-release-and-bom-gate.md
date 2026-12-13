@@ -23,3 +23,20 @@
   - Container integration suite (`bench --site erp.localhost run-tests --app epower_erp`): **Ran 6 tests in 76.643s -> OK**.
 - **Live Browser Business-Flow Verification (`http://127.0.0.1:8080`, preserving `树森科技演示有限公司`)**:
   - Verified full multi-role Desk UI workflow on `SOLT-SAL-ORD-2026-00002-1`: `rd-spec@epower.local` (符方 + `sample-spec.pdf`) → `rd-sample@epower.local` (mutual visibility + 样板确认 + `sample-photo.png`) → `doc-clerk@epower.local` (退回研发补确认 resetting 样板确认 to 待确认) → `rd-sample` re-confirms & `doc-clerk` executes 物料放行 → `struct-eng@epower.local` drafts `BOM-DEMO-FG-LOCK-01-001` & submits (Submit/Approve hidden) → `rd-lead@epower.local` rejects → `struct-eng` revises `BOM-DEMO-FG-LOCK-01-002` with 改动说明 → `rd-lead` verifies inline BOM diff table (新增 `DEMO-RM-NUT`, 删除 `DEMO-RM-SCREW`, 单耗变化 `DEMO-RM-STEEL: 2 → 3`) and approves → tracker advances to `待采购请购` with 4-step `BOM 审核日志`.
+
+### 2026-12-13 Code Review Fixes (P1 #1-2, P2 #3-6) & V1 -> V2 -> V3 Regression Verification
+- **P1/P2 Fixes Implemented**:
+  - **P1-1 (`validate_bom_draft_allowed`)**: Blocks creating or saving draft BOMs once `bom_review_status == 已通过` or creating duplicate drafts that overwrite an active BOM; enforced across `controllers/bom.py` (`on_bom_validate`, `on_bom_update`) and `api/bom_review.py` (`create_bom_draft_for_tracker`).
+  - **P1-2 (`validate_bom_submit_allowed`, `validate_bom_approve_allowed`, `validate_bom_reject_allowed`)**: Enforces editable stage (`并行研发确认` / `待物料放行` / `待BOM起草与审核`), `target_bom == active_bom`, and strict review status transitions across `api/bom_review.py` and `controllers/bom.py` (`on_bom_before_submit`); blocks cancelled/post-BOM rewinds.
+  - **P2-3 (`compute_bom_version_diff`)**: Normalizes component consumption per 1 finished-good unit in stock UOM (`stock_qty / bom_qty`, honoring BOM output `quantity` and `conversion_factor`) in `rules/bom_review.py`, `controllers/bom.py`, `api/bom_review.py`, and `public/js/bom_diff.js`.
+  - **P2-4 (`apply_material_release_return`)**: Restricts `return_material_release` strictly to `STAGE_PENDING_RELEASE` (`待物料放行`) in `rules/rd_workflow.py` and hides release/return buttons outside `待物料放行` in `so_line_tracker.js`.
+  - **P2-5 (`reject_bom`)**: Uses `frappe.copy_doc(bom)` + `_copy_bom_attachments` so cloned revision drafts preserve `quantity`, `uom`, child table metadata (`description`, `source_warehouse`, `conversion_factor`, `operations`, `scrap_items`, etc.), owner, and attached native `File` records.
+  - **P2-6 (`bom_diff.js`, `bom.js`, `so_line_tracker.js`, `api/tracker.py`)**: Extended `get_so_line_tracker_detail` with `active_bom_info` and unified button visibility (`get_bom_action_flags`) and submit/approve/reject dialogs across both `BOM` and `SO Line Tracker` Desk forms.
+- **Re-Verified Automated Suite (`scripts/test.ps1 -Mode all`)**:
+  - `node --check`: passed (`bom_diff.js`, `bom.js`, `so_line_tracker.js`).
+  - `pytest tests/unit -v`: **23 passed** (including per-unit diff with `盒 = 10 Nos` + batch `quantity = 10`, stage/status guards, and `V1 -> V2 -> V3` chain).
+  - `mypy`: **0 issues** in 40 source files; `ruff`: **All checks passed**.
+  - Container integration suite (`bench --site erp.localhost run-tests --app epower_erp`): **Ran 7 tests -> OK** (including `test_bom_v1_v2_v3_consecutive_rejections_unit_diff_and_post_approval_lock`).
+- **Live Browser `V1 -> V2 -> V3` Verification (`http://127.0.0.1:8080`, `SOLT-SAL-ORD-2026-00003-1`, preserving `SAL-ORD-2026-00002`)**:
+  - Verified `doc-clerk@epower.local` does not see `执行物料放行` / `退回研发补确认` in `并行研发确认`, and sees both in `待物料放行`.
+  - Verified `V1` (`BOM-DEMO-FG-LOCK-01-003`) -> 1st rejection -> `V2` (`BOM-DEMO-FG-LOCK-01-004`, qty `10`, `DEMO-RM-SCREW = 4 盒`, inline diff `DEMO-RM-STEEL: 2 → 2.5`, screw unchanged) -> 2nd rejection -> `V3` (`BOM-DEMO-FG-LOCK-01-005`, `quantity = 10` & `盒` UOM preserved, `DEMO-RM-SCREW = 5 盒`, added `DEMO-RM-NUT = 10`, inline diff `DEMO-RM-SCREW: 4 → 5`, `DEMO-RM-NUT: +1`) -> approved & locked at `待采购请购` with no remaining BOM edit/review actions.

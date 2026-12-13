@@ -156,12 +156,13 @@ def test_material_release_gate_and_return_to_rd() -> None:
             now=now,
         )
 
-    with pytest.raises(ValueError, match="已进入下游阶段"):
-        apply_material_release_return(
-            current_stage=STAGE_PENDING_BOM,
-            reason="尝试越界退回",
-            target="both",
-            actor="clerk@epower.local",
-            actor_role="工程文员",
-            now=now,
-        )
+    for invalid_stage in (STAGE_PARALLEL_RD, STAGE_PENDING_BOM):
+        with pytest.raises(ValueError, match="仅允许在「待物料放行」阶段执行物料退回"):
+            apply_material_release_return(
+                current_stage=invalid_stage,
+                reason="尝试越界退回",
+                target="both",
+                actor="clerk@epower.local",
+                actor_role="工程文员",
+                now=now,
+            )

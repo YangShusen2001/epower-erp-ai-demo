@@ -15,6 +15,66 @@ function ensureBomReviewPanel(frm) {
 	return $panel;
 }
 
+function applyBomFormActionButtons(frm, trackerDetail) {
+	const bomLabels = [__("提交 BOM 审核"), __("审核通过 BOM"), __("驳回 BOM")];
+	bomLabels.forEach((lbl) => frm.remove_custom_button(lbl));
+
+	if (frm.is_new() || !trackerDetail) {
+		return;
+	}
+
+	const flags = epower_erp.get_bom_action_flags({
+		current_stage: trackerDetail.current_stage,
+		active_bom:
+			trackerDetail.active_bom ||
+			(trackerDetail.linked_documents && trackerDetail.linked_documents.bom) ||
+			"",
+		bom_name: frm.doc.name,
+		bom_docstatus: frm.doc.docstatus,
+		bom_review_status: frm.doc.epower_bom_review_status,
+		tracker_review_status: trackerDetail.bom_review_status || "",
+		bom_owner: frm.doc.owner,
+	});
+
+	if (flags.canSubmitForReview) {
+		frm.add_custom_button(__("提交 BOM 审核"), () => {
+			epower_erp.submit_bom_for_review_dialog({
+				bom_name: frm.doc.name,
+				revision_no: frm.doc.epower_revision_no,
+				default_note: frm.doc.epower_revision_note,
+				before_submit: async () => {
+					if (frm.is_dirty()) {
+						await frm.save();
+					}
+				},
+				on_success: () => frm.reload_doc(),
+			});
+		});
+	}
+
+	if (flags.canReview) {
+		frm.add_custom_button(__("审核通过 BOM"), () => {
+			epower_erp.approve_bom_action({
+				bom_name: frm.doc.name,
+				on_success: () => frm.reload_doc(),
+			});
+		});
+		frm.add_custom_button(__("驳回 BOM"), () => {
+			epower_erp.reject_bom_dialog({
+				bom_name: frm.doc.name,
+				on_success: (res) => {
+					const nextBom = res.message && res.message.next_draft_bom;
+					if (nextBom) {
+						frappe.set_route("Form", "BOM", nextBom);
+					} else {
+						frm.reload_doc();
+					}
+				},
+			});
+		});
+	}
+}
+
 function renderBomTrackerBannerAndDiff(frm) {
 	if (!frm.doc.epower_so_line_tracker || frm.is_new()) {
 		frm.$wrapper.find(".epower-bom-review-panel").remove();
@@ -22,11 +82,16 @@ function renderBomTrackerBannerAndDiff(frm) {
 	}
 	const esc = frappe.utils.escape_html;
 	const $panel = ensureBomReviewPanel(frm);
+	const reqSeq = (frm._epower_bom_req_seq || 0) + 1;
+	frm._epower_bom_req_seq = reqSeq;
 
 	frappe.call({
 		method: "epower_erp.api.tracker.get_so_line_tracker_detail",
 		args: { tracker_name: frm.doc.epower_so_line_tracker },
 		callback(r) {
+			if (reqSeq !== frm._epower_bom_req_seq) {
+				return;
+			}
 			const t = r.message || {};
 			const parallel = t.parallel_confirmations || {};
 			const release = t.material_release || {};
@@ -46,6 +111,7 @@ function renderBomTrackerBannerAndDiff(frm) {
 					</div>
 				</div>`
 			);
+			applyBomFormActionButtons(frm, t);
 		},
 	});
 
@@ -54,12 +120,16 @@ function renderBomTrackerBannerAndDiff(frm) {
 			method: "epower_erp.api.bom_review.get_bom_version_diff",
 			args: { bom_name: frm.doc.name },
 			callback(r) {
+				if (reqSeq !== frm._epower_bom_req_seq) {
+					return;
+				}
 				const data = r.message || {};
 				$panel.find(".epower-bom-diff-slot").html(
 					`<div class="frappe-card p-3 border">
-						<div class="font-weight-bold mb-1">${__("BOM 新旧版本差异对比")}</div>
+						<div class="font-weight-bold mb-1">${__("BOM 新旧版本差异对比（按单位成品单耗）")}</div>
 						<div class="small mb-2">
 							<b>对比上一版本：</b>${esc(data.previous_bom || "")} |
+							<b>当前产出基数：</b>${data.current_bom_qty || 1} ${esc(data.current_bom_uom || "")} |
 							<b>差异摘要：</b>${esc(data.summary || "")}
 							${data.revision_note ? ` | <b>改动说明：</b>${esc(data.revision_note)}` : ""}
 						</div>
@@ -82,69 +152,5 @@ frappe.ui.form.on("BOM", {
 		frm.add_custom_button(__("返回 SO 行追踪"), () => {
 			frappe.set_route("Form", "SO Line Tracker", frm.doc.epower_so_line_tracker);
 		});
-
-		const isAdmin = frappe.user.has_role("System Manager") || frappe.session.user === "Administrator";
-
-		if (frm.doc.docstatus === 0 && (isAdmin || frappe.user.has_role("结构工程师")) && frm.doc.epower_bom_review_status !== "已驳回") {
-			frm.add_custom_button(__("提交 BOM 审核"), () => {
-				const rev = cint(frm.doc.epower_revision_no || 1);
-				frappe.prompt(
-					[
-						{
-							fieldname: "revision_note",
-							fieldtype: "Small Text",
-							label: __("修订改动说明"),
-							default: frm.doc.epower_revision_note || "",
-							reqd: rev > 1 ? 1 : 0,
-						},
-					],
-					async (vals) => {
-						if (frm.is_dirty()) {
-							await frm.save();
-						}
-						await frappe.call({
-							method: "epower_erp.api.bom_review.submit_bom_for_review",
-							freeze: true,
-							args: {
-								bom_name: frm.doc.name,
-								revision_note: vals.revision_note || "",
-							},
-						});
-						await frm.reload_doc();
-					},
-					__("提交研发主管审核")
-				);
-			});
-		}
-
-		if (frm.doc.docstatus === 0 && (isAdmin || frappe.user.has_role("研发主管")) && frm.doc.epower_bom_review_status !== "已驳回") {
-			frm.add_custom_button(__("审核通过 BOM"), async () => {
-				await frappe.call({
-					method: "epower_erp.api.bom_review.approve_bom",
-					freeze: true,
-					args: { bom_name: frm.doc.name },
-				});
-				await frm.reload_doc();
-			});
-			frm.add_custom_button(__("驳回 BOM"), () => {
-				frappe.prompt(
-					[{ fieldname: "reject_reason", fieldtype: "Small Text", label: __("驳回原因"), reqd: 1 }],
-					async (vals) => {
-						const res = await frappe.call({
-							method: "epower_erp.api.bom_review.reject_bom",
-							freeze: true,
-							args: { bom_name: frm.doc.name, reject_reason: vals.reject_reason },
-						});
-						const nextBom = res.message && res.message.next_draft_bom;
-						if (nextBom) {
-							frappe.set_route("Form", "BOM", nextBom);
-						} else {
-							await frm.reload_doc();
-						}
-					},
-					__("驳回物料清单（BOM）")
-				);
-			});
-		}
 	},
 });

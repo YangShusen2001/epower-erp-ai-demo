@@ -198,8 +198,8 @@ def apply_material_release_return(
     """Return task from material release back to R&D and reset targeted confirmation(s)."""
     if current_stage == STAGE_CANCELLED:
         raise ValueError("销售订单已取消，无法退回研发确认")
-    if current_stage not in (STAGE_PARALLEL_RD, STAGE_PENDING_RELEASE):
-        raise ValueError(f"当前阶段为「{current_stage}」，已进入下游阶段不可从物料放行节点退回")
+    if current_stage != STAGE_PENDING_RELEASE:
+        raise ValueError(f"当前阶段为「{current_stage}」，仅允许在「待物料放行」阶段执行物料退回")
     cleaned_reason = reason.strip()
     if not cleaned_reason:
         raise ValueError("退回给研发补做确认必须填写退回原因")

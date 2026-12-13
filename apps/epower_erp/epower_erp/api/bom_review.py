@@ -31,7 +31,12 @@ from epower_erp.rules.bom_review import (
     can_draft_bom,
     can_review_bom,
     compute_bom_version_diff,
+    validate_bom_approve_allowed,
+    validate_bom_approver,
+    validate_bom_draft_allowed,
     validate_bom_not_rejected,
+    validate_bom_reject_allowed,
+    validate_bom_submit_allowed,
     validate_bom_submit_for_review,
 )
 from epower_erp.rules.rbac import can_access_tracker_view
@@ -64,6 +69,30 @@ def _default_company_and_currency() -> tuple[str, str]:
     return str(company), currency
 
 
+def _copy_bom_attachments(source_bom: str, target_bom: str) -> None:
+    attached_files = frappe.get_all(
+        "File",
+        filters={"attached_to_doctype": "BOM", "attached_to_name": source_bom},
+        fields=["file_name", "file_url", "is_private", "folder", "attached_to_field"],
+        order_by="creation asc",
+    )
+    for item in attached_files:
+        file_doc = frappe.get_doc(
+            {
+                "doctype": "File",
+                "file_name": item.get("file_name"),
+                "file_url": item.get("file_url"),
+                "is_private": item.get("is_private"),
+                "folder": item.get("folder"),
+                "attached_to_doctype": "BOM",
+                "attached_to_name": target_bom,
+                "attached_to_field": item.get("attached_to_field"),
+            }
+        )
+        file_doc.flags.copy_from_existing_file = True
+        file_doc.insert(ignore_permissions=True)
+
+
 @frappe.whitelist()
 def create_bom_draft_for_tracker(
     tracker_name: str,
@@ -76,6 +105,16 @@ def create_bom_draft_for_tracker(
         frappe.throw(_("仅结构工程师或管理员可起草物料清单（BOM）"), frappe.PermissionError)
 
     tracker = get_tracker_or_throw(tracker_name)
+    try:
+        validate_bom_draft_allowed(
+            current_stage=str(tracker.get("current_stage") or ""),
+            active_bom=str(tracker.get("active_bom") or ""),
+            bom_review_status=str(tracker.get("bom_review_status") or ""),
+            target_bom="",
+        )
+    except ValueError as exc:
+        frappe.throw(_(str(exc)), frappe.ValidationError)
+
     parsed_items = _parse_items_arg(items)
     if not parsed_items:
         frappe.throw(_("起草物料清单（BOM）至少需要一条子物料明细"), frappe.ValidationError)
@@ -127,11 +166,24 @@ def submit_bom_for_review(bom_name: str, revision_note: str = "") -> dict[str, A
     bom = _get_bom_or_throw(bom_name)
     if bom.docstatus != 0:
         frappe.throw(_("该物料清单（BOM）已提交，无需重复发起审核"), frappe.ValidationError)
-    if bom.get("epower_bom_review_status") == BOM_REJECTED:
-        frappe.throw(
-            _("已驳回的历史 BOM 不可直接重新提交，请编辑系统生成的修订草稿"),
-            frappe.ValidationError,
-        )
+
+    tracker_name = bom.get("epower_so_line_tracker")
+    tracker = get_tracker_or_throw(tracker_name) if tracker_name else None
+    try:
+        if tracker is not None:
+            validate_bom_submit_allowed(
+                current_stage=str(tracker.get("current_stage") or ""),
+                active_bom=str(tracker.get("active_bom") or ""),
+                tracker_review_status=str(tracker.get("bom_review_status") or ""),
+                target_bom=bom.name,
+                bom_review_status=str(bom.get("epower_bom_review_status") or BOM_DRAFT),
+            )
+        elif bom.get("epower_bom_review_status") == BOM_REJECTED:
+            raise ValueError(
+                "已驳回的历史物料清单（BOM）不可直接重新提交，请编辑系统生成的修订草稿"
+            )
+    except ValueError as exc:
+        frappe.throw(_(str(exc)), frappe.ValidationError)
 
     revision_no = int(bom.get("epower_revision_no") or 1)
     effective_note = revision_note.strip() or str(bom.get("epower_revision_note") or "").strip()
@@ -147,14 +199,14 @@ def submit_bom_for_review(bom_name: str, revision_note: str = "") -> dict[str, A
         frappe.throw(_(str(exc)), frappe.ValidationError)
 
     now = now_datetime()
+    bom.flags.epower_review_transition = True
     bom.epower_revision_note = effective_note
     bom.epower_bom_review_status = BOM_PENDING_REVIEW
     bom.save()
 
     diff_summary = compute_diff_summary_against_previous(bom)
-    tracker_name = bom.get("epower_so_line_tracker")
-    if tracker_name and frappe.db.exists("SO Line Tracker", tracker_name):
-        tracker = frappe.get_doc("SO Line Tracker", tracker_name)
+    if tracker is not None:
+        tracker.reload()
         actor_role = resolve_actor_role(user, preferred_role="结构工程师")
         updates, history = build_bom_submitted_tracker_update(
             current_stage=str(tracker.get("current_stage") or ""),
@@ -198,9 +250,32 @@ def approve_bom(bom_name: str) -> dict[str, Any]:
 
     bom = _get_bom_or_throw(bom_name)
     try:
+        validate_bom_approver(
+            actor=user,
+            actor_roles=roles,
+            bom_owner=str(bom.get("owner") or ""),
+        )
+    except PermissionError as exc:
+        frappe.throw(_(str(exc)), frappe.PermissionError)
+
+    if bom.docstatus != 0:
+        frappe.throw(_("该物料清单（BOM）已提交，不可重复审核"), frappe.ValidationError)
+
+    tracker_name = bom.get("epower_so_line_tracker")
+    tracker = get_tracker_or_throw(tracker_name) if tracker_name else None
+    try:
         validate_bom_not_rejected(str(bom.get("epower_bom_review_status") or ""))
+        if tracker is not None:
+            validate_bom_approve_allowed(
+                current_stage=str(tracker.get("current_stage") or ""),
+                active_bom=str(tracker.get("active_bom") or ""),
+                tracker_review_status=str(tracker.get("bom_review_status") or ""),
+                target_bom=bom.name,
+                bom_review_status=str(bom.get("epower_bom_review_status") or ""),
+            )
     except ValueError as exc:
         frappe.throw(_(str(exc)), frappe.ValidationError)
+    bom.flags.epower_review_transition = True
     bom.submit()
     return {
         "bom_name": bom.name,
@@ -218,14 +293,29 @@ def reject_bom(bom_name: str, reject_reason: str) -> dict[str, Any]:
         frappe.throw(_("仅研发主管或管理员可驳回物料清单（BOM）"), frappe.PermissionError)
 
     cleaned_reason = (reject_reason or "").strip()
-    if not cleaned_reason:
-        frappe.throw(_("驳回物料清单（BOM）必须填写驳回原因"), frappe.ValidationError)
-
     bom = _get_bom_or_throw(bom_name)
     if bom.docstatus != 0:
         frappe.throw(_("仅草稿/待审核状态的物料清单（BOM）可执行驳回"), frappe.ValidationError)
-    if bom.get("epower_bom_review_status") == BOM_REJECTED:
-        frappe.throw(_("该版本物料清单（BOM）已被驳回，请勿重复驳回"), frappe.ValidationError)
+
+    tracker_name = bom.get("epower_so_line_tracker")
+    tracker = get_tracker_or_throw(tracker_name) if tracker_name else None
+    try:
+        if tracker is not None:
+            validate_bom_reject_allowed(
+                current_stage=str(tracker.get("current_stage") or ""),
+                active_bom=str(tracker.get("active_bom") or ""),
+                tracker_review_status=str(tracker.get("bom_review_status") or ""),
+                target_bom=bom.name,
+                bom_review_status=str(bom.get("epower_bom_review_status") or ""),
+                reject_reason=cleaned_reason,
+            )
+        else:
+            if not cleaned_reason:
+                raise ValueError("驳回物料清单（BOM）必须填写驳回原因")
+            if bom.get("epower_bom_review_status") == BOM_REJECTED:
+                raise ValueError("该版本物料清单（BOM）已被驳回，请勿重复驳回")
+    except ValueError as exc:
+        frappe.throw(_(str(exc)), frappe.ValidationError)
 
     now = now_datetime()
     old_rev = int(bom.get("epower_revision_no") or 1)
@@ -233,6 +323,7 @@ def reject_bom(bom_name: str, reject_reason: str) -> dict[str, Any]:
     diff_summary = compute_diff_summary_against_previous(bom)
 
     bom.flags.epower_marking_rejected = True
+    bom.flags.epower_review_transition = True
     bom.flags.epower_skip_tracker_sync = True
     bom.epower_bom_review_status = BOM_REJECTED
     bom.epower_reject_reason = cleaned_reason
@@ -240,41 +331,28 @@ def reject_bom(bom_name: str, reject_reason: str) -> dict[str, Any]:
     bom.epower_rejected_at = now
     bom.save(ignore_permissions=True)
 
-    next_draft = frappe.get_doc(
-        {
-            "doctype": "BOM",
-            "item": bom.item,
-            "company": bom.company,
-            "currency": bom.currency,
-            "quantity": bom.quantity,
-            "is_active": 1,
-            "is_default": 0,
-            "with_operations": 0,
-            "rm_cost_as_per": bom.rm_cost_as_per or "Valuation Rate",
-            "epower_so_line_tracker": bom.get("epower_so_line_tracker"),
-            "epower_bom_review_status": BOM_DRAFT,
-            "epower_revision_no": old_rev + 1,
-            "epower_previous_bom": bom.name,
-            "epower_reject_reason": cleaned_reason,
-            "items": [
-                {
-                    "item_code": row.item_code,
-                    "qty": row.qty,
-                    "uom": row.uom,
-                }
-                for row in (bom.items or [])
-            ],
-        }
-    )
+    next_draft = frappe.copy_doc(bom)
+    next_draft.is_active = 1
+    next_draft.is_default = 0
+    next_draft.rm_cost_as_per = bom.rm_cost_as_per or "Valuation Rate"
+    next_draft.epower_so_line_tracker = tracker_name
+    next_draft.epower_bom_review_status = BOM_DRAFT
+    next_draft.epower_revision_no = old_rev + 1
+    next_draft.epower_previous_bom = bom.name
+    next_draft.epower_reject_reason = cleaned_reason
+    next_draft.epower_rejected_by = ""
+    next_draft.epower_rejected_at = None
+    next_draft.epower_revision_note = ""
     next_draft.flags.epower_skip_tracker_sync = True
+    next_draft.flags.epower_is_rejection_clone = True
     next_draft.insert(ignore_permissions=True)
     # Preserve original engineer as owner so no-self-approval rule still applies on next revision
     if bom.owner and bom.owner != next_draft.owner:
         next_draft.db_set("owner", bom.owner, update_modified=False)
+    _copy_bom_attachments(bom.name, next_draft.name)
 
-    tracker_name = bom.get("epower_so_line_tracker")
-    if tracker_name and frappe.db.exists("SO Line Tracker", tracker_name):
-        tracker = frappe.get_doc("SO Line Tracker", tracker_name)
+    if tracker is not None:
+        tracker.reload()
         actor_role = resolve_actor_role(user, preferred_role="研发主管")
         updates, history = build_bom_rejected_tracker_update(
             current_stage=str(tracker.get("current_stage") or ""),
@@ -318,13 +396,21 @@ def get_bom_version_diff(bom_name: str) -> dict[str, Any]:
 
     curr_bom = _get_bom_or_throw(bom_name)
     prev_name = curr_bom.get("epower_previous_bom") or ""
-    curr_snapshots = bom_items_to_snapshots(curr_bom)
-    prev_snapshots = (
-        bom_items_to_snapshots(_get_bom_or_throw(prev_name))
+    prev_doc = (
+        _get_bom_or_throw(prev_name)
         if prev_name and frappe.db.exists("BOM", prev_name)
-        else []
+        else None
     )
-    diff = compute_bom_version_diff(prev_snapshots, curr_snapshots)
+    curr_snapshots = bom_items_to_snapshots(curr_bom)
+    prev_snapshots = bom_items_to_snapshots(prev_doc) if prev_doc is not None else []
+    prev_bom_qty = float(prev_doc.get("quantity") or 1.0) if prev_doc is not None else 1.0
+    curr_bom_qty = float(curr_bom.get("quantity") or 1.0)
+    diff = compute_bom_version_diff(
+        prev_snapshots,
+        curr_snapshots,
+        previous_bom_qty=prev_bom_qty,
+        current_bom_qty=curr_bom_qty,
+    )
 
     logs: list[dict[str, Any]] = []
     tracker_name = curr_bom.get("epower_so_line_tracker")
@@ -351,6 +437,9 @@ def get_bom_version_diff(bom_name: str) -> dict[str, Any]:
         "review_status": curr_bom.get("epower_bom_review_status") or BOM_DRAFT,
         "reject_reason": curr_bom.get("epower_reject_reason") or "",
         "revision_note": curr_bom.get("epower_revision_note") or "",
+        "current_bom_qty": curr_bom_qty,
+        "previous_bom_qty": prev_bom_qty,
+        "current_bom_uom": str(curr_bom.get("uom") or ""),
         "added": [asdict(item) for item in diff.added],
         "removed": [asdict(item) for item in diff.removed],
         "changed": [asdict(item) for item in diff.changed],

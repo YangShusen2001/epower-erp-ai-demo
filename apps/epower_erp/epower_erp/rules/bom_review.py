@@ -29,6 +29,12 @@ BOM_ACTION_APPROVE = "审核通过"
 BOM_DRAFT_ROLES: frozenset[str] = frozenset({"结构工程师"}) | ADMIN_ROLES
 BOM_REVIEW_ROLES: frozenset[str] = frozenset({"研发主管"}) | ADMIN_ROLES
 
+BOM_EDITABLE_STAGES: tuple[str, ...] = (
+    STAGE_PARALLEL_RD,
+    STAGE_PENDING_RELEASE,
+    STAGE_PENDING_BOM,
+)
+
 
 @dataclass(frozen=True)
 class BOMItemSnapshot:
@@ -38,6 +44,9 @@ class BOMItemSnapshot:
     item_name: str
     qty: float
     uom: str
+    conversion_factor: float = 1.0
+    stock_qty: float | None = None
+    stock_uom: str = ""
 
 
 @dataclass(frozen=True)
@@ -121,6 +130,132 @@ def validate_bom_not_rejected(review_status: str) -> None:
         raise ValueError("已驳回的历史物料清单（BOM）版本不可审核通过，请审核最新修订版本")
 
 
+def _validate_bom_stage(current_stage: str, action_label: str) -> None:
+    if current_stage == STAGE_CANCELLED:
+        raise ValueError(f"销售订单已取消，不可{action_label}物料清单（BOM）")
+    if current_stage not in BOM_EDITABLE_STAGES:
+        raise ValueError(
+            f"当前阶段为「{current_stage}」，已进入采购或下游阶段，不可{action_label}物料清单（BOM）"
+        )
+
+
+def validate_bom_draft_allowed(
+    *,
+    current_stage: str,
+    active_bom: str,
+    bom_review_status: str,
+    target_bom: str = "",
+    target_bom_status: str = BOM_DRAFT,
+    is_rejection_clone: bool = False,
+) -> None:
+    """Guard BOM drafting and draft saves against approved BOM overwrites or invalid stages."""
+    _validate_bom_stage(current_stage, "起草或修改")
+    if bom_review_status == BOM_APPROVED:
+        raise ValueError("当前订单行已存在审核通过的生效物料清单（BOM），不可再新建或覆盖草稿")
+    if is_rejection_clone:
+        return
+    if active_bom:
+        if not target_bom:
+            if bom_review_status == BOM_PENDING_REVIEW:
+                raise ValueError(f"当前有效版本 {active_bom} 正在审核中，不可再新建或覆盖草稿")
+            raise ValueError(f"当前已存在有效版本 {active_bom}，请在原版本上修改，不可重复新建草稿")
+        if target_bom != active_bom:
+            raise ValueError(
+                f"仅允许编辑当前有效版本 {active_bom}，不可使用 {target_bom} 覆盖或回退"
+            )
+        if target_bom_status == BOM_REJECTED:
+            raise ValueError(f"版本 {active_bom} 已被驳回，不可直接修改历史版本")
+        if target_bom_status == BOM_PENDING_REVIEW or bom_review_status == BOM_PENDING_REVIEW:
+            raise ValueError(f"当前有效版本 {active_bom} 正在审核中，不可直接修改，请等待审核结果")
+
+
+def _validate_active_bom_target(
+    *,
+    active_bom: str,
+    tracker_review_status: str,
+    target_bom: str,
+    action_label: str,
+) -> None:
+    if tracker_review_status == BOM_APPROVED:
+        raise ValueError(f"当前订单行物料清单（BOM）已审核通过，不可{action_label}")
+    if not active_bom or target_bom != active_bom:
+        raise ValueError(
+            f"仅允许{action_label}当前有效版本 {active_bom or '（无）'}，目标版本 {target_bom} 无效"
+        )
+
+
+def validate_bom_submit_allowed(
+    *,
+    current_stage: str,
+    active_bom: str,
+    tracker_review_status: str,
+    target_bom: str,
+    bom_review_status: str,
+) -> None:
+    """Enforce stage, active-version, and draft-status checks before BOM review submission."""
+    _validate_bom_stage(current_stage, "送审")
+    _validate_active_bom_target(
+        active_bom=active_bom,
+        tracker_review_status=tracker_review_status,
+        target_bom=target_bom,
+        action_label="送审",
+    )
+    if bom_review_status == BOM_REJECTED:
+        raise ValueError("已驳回的历史物料清单（BOM）版本不可再次送审，请编辑最新修订草稿")
+    if bom_review_status != BOM_DRAFT or tracker_review_status == BOM_PENDING_REVIEW:
+        raise ValueError(
+            f"当前版本状态为「{bom_review_status}」，仅草稿状态的物料清单（BOM）可送审"
+        )
+
+
+def validate_bom_approve_allowed(
+    *,
+    current_stage: str,
+    active_bom: str,
+    tracker_review_status: str,
+    target_bom: str,
+    bom_review_status: str,
+) -> None:
+    """Enforce stage, active-version, and pending-review checks before BOM approval."""
+    _validate_bom_stage(current_stage, "审核通过")
+    _validate_active_bom_target(
+        active_bom=active_bom,
+        tracker_review_status=tracker_review_status,
+        target_bom=target_bom,
+        action_label="审核通过",
+    )
+    validate_bom_not_rejected(bom_review_status)
+    if bom_review_status != BOM_PENDING_REVIEW or tracker_review_status != BOM_PENDING_REVIEW:
+        raise ValueError(f"当前版本状态为「{bom_review_status}」，请先提交审核后再执行审核通过")
+
+
+def validate_bom_reject_allowed(
+    *,
+    current_stage: str,
+    active_bom: str,
+    tracker_review_status: str,
+    target_bom: str,
+    bom_review_status: str,
+    reject_reason: str,
+) -> None:
+    """Enforce stage, active-version, pending-review status, and reason before BOM rejection."""
+    _validate_bom_stage(current_stage, "驳回")
+    _validate_active_bom_target(
+        active_bom=active_bom,
+        tracker_review_status=tracker_review_status,
+        target_bom=target_bom,
+        action_label="驳回",
+    )
+    if bom_review_status == BOM_REJECTED:
+        raise ValueError("该版本物料清单（BOM）已被驳回，请等待结构工程师提交最新修订版本")
+    if bom_review_status != BOM_PENDING_REVIEW or tracker_review_status != BOM_PENDING_REVIEW:
+        raise ValueError(
+            f"当前版本状态为「{bom_review_status}」，仅待审核状态的物料清单（BOM）可执行驳回"
+        )
+    if not reject_reason.strip():
+        raise ValueError("驳回物料清单（BOM）必须填写驳回原因")
+
+
 def validate_bom_submit_for_review(
     *,
     revision_no: int,
@@ -139,24 +274,44 @@ def validate_bom_submit_for_review(
         raise ValueError("驳回后修订重新提交必须填写改动说明")
 
 
-def _aggregate_items(items: Sequence[BOMItemSnapshot]) -> dict[str, BOMItemSnapshot]:
+def _effective_stock_qty(item: BOMItemSnapshot) -> float:
+    if item.stock_qty is not None and float(item.stock_qty) > 0:
+        return float(item.stock_qty)
+    factor = float(item.conversion_factor) if float(item.conversion_factor) > 0 else 1.0
+    return float(item.qty) * factor
+
+
+def _aggregate_items(
+    items: Sequence[BOMItemSnapshot], *, bom_qty: float = 1.0
+) -> dict[str, BOMItemSnapshot]:
+    if bom_qty <= 0:
+        raise ValueError("物料清单（BOM）产出数量必须大于 0")
     aggregated: dict[str, BOMItemSnapshot] = {}
     for item in items:
         code = item.item_code.strip()
+        per_unit_qty = round(_effective_stock_qty(item) / float(bom_qty), 6)
+        unit_uom = (item.stock_uom or item.uom).strip()
         if code in aggregated:
             prev = aggregated[code]
+            combined_qty = round(prev.qty + per_unit_qty, 6)
             aggregated[code] = BOMItemSnapshot(
                 item_code=code,
                 item_name=prev.item_name or item.item_name,
-                qty=round(prev.qty + float(item.qty), 6),
-                uom=prev.uom or item.uom,
+                qty=combined_qty,
+                uom=prev.uom or unit_uom,
+                conversion_factor=1.0,
+                stock_qty=combined_qty,
+                stock_uom=prev.stock_uom or unit_uom,
             )
         else:
             aggregated[code] = BOMItemSnapshot(
                 item_code=code,
                 item_name=item.item_name or code,
-                qty=round(float(item.qty), 6),
-                uom=item.uom,
+                qty=per_unit_qty,
+                uom=unit_uom,
+                conversion_factor=1.0,
+                stock_qty=per_unit_qty,
+                stock_uom=unit_uom,
             )
     return aggregated
 
@@ -164,10 +319,13 @@ def _aggregate_items(items: Sequence[BOMItemSnapshot]) -> dict[str, BOMItemSnaps
 def compute_bom_version_diff(
     previous_items: Sequence[BOMItemSnapshot],
     current_items: Sequence[BOMItemSnapshot],
+    *,
+    previous_bom_qty: float = 1.0,
+    current_bom_qty: float = 1.0,
 ) -> BOMVersionDiff:
-    """Compute added, removed, and quantity-changed items between two BOM versions."""
-    prev_map = _aggregate_items(previous_items)
-    curr_map = _aggregate_items(current_items)
+    """Compute per-unit consumption diff between two BOM versions (using BOM qty and UOM factor)."""
+    prev_map = _aggregate_items(previous_items, bom_qty=previous_bom_qty)
+    curr_map = _aggregate_items(current_items, bom_qty=current_bom_qty)
 
     added: list[BOMItemSnapshot] = []
     removed: list[BOMItemSnapshot] = []
@@ -181,7 +339,12 @@ def compute_bom_version_diff(
             continue
         prev = prev_map[code]
         delta = round(curr.qty - prev.qty, 6)
-        if abs(delta) > 1e-9:
+        if abs(delta) > 1e-6 or (curr.uom and prev.uom and curr.uom != prev.uom):
+            uom_label = (
+                curr.uom
+                if (not prev.uom or curr.uom == prev.uom)
+                else f"{prev.uom} -> {curr.uom}"
+            )
             changed.append(
                 BOMQtyChange(
                     item_code=code,
@@ -189,7 +352,7 @@ def compute_bom_version_diff(
                     old_qty=prev.qty,
                     new_qty=curr.qty,
                     delta=delta,
-                    uom=curr.uom or prev.uom,
+                    uom=uom_label or prev.uom,
                 )
             )
         else:

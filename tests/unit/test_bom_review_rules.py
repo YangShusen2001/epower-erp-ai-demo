@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 from epower_erp.rules.bom_review import (
     BOM_APPROVED,
+    BOM_DRAFT,
     BOM_PENDING_REVIEW,
     BOM_REJECTED,
     BOMItemSnapshot,
@@ -15,8 +16,12 @@ from epower_erp.rules.bom_review import (
     can_review_bom,
     compute_bom_version_diff,
     validate_bom_approval_prerequisites,
+    validate_bom_approve_allowed,
     validate_bom_approver,
+    validate_bom_draft_allowed,
     validate_bom_not_rejected,
+    validate_bom_reject_allowed,
+    validate_bom_submit_allowed,
     validate_bom_submit_for_review,
 )
 from epower_erp.rules.rd_workflow import RELEASE_APPROVED, RELEASE_PENDING
@@ -27,6 +32,7 @@ from epower_erp.rules.so_tracking import (
     STAGE_PARALLEL_RD,
     STAGE_PENDING_BOM,
     STAGE_PENDING_PR,
+    STAGE_PENDING_RELEASE,
 )
 
 
@@ -184,3 +190,280 @@ def test_bom_approve_and_reject_tracker_transitions() -> None:
 
     with pytest.raises(ValueError, match="已驳回"):
         validate_bom_not_rejected(BOM_REJECTED)
+
+
+def test_bom_per_unit_diff_accounts_for_bom_qty_and_uom_conversion() -> None:
+    v1 = [
+        BOMItemSnapshot("RM-STEEL-01", "304不锈钢板", 2.0, "Kg"),
+        BOMItemSnapshot("RM-SCREW-02", "M4螺丝", 4.0, "Nos"),
+    ]
+    # V2 uses BOM batch size 10 and "盒" (1 盒 = 10 Nos):
+    # - RM-SCREW-02: 4 盒 * 10 / 10 = 4.0 Nos per unit (unchanged vs V1!)
+    # - RM-STEEL-01: 25 Kg / 10 = 2.5 Kg per unit (changed +0.5 Kg per unit)
+    v2 = [
+        BOMItemSnapshot(
+            "RM-STEEL-01", "304不锈钢板", 25.0, "Kg",
+            conversion_factor=1.0, stock_qty=25.0, stock_uom="Kg",
+        ),
+        BOMItemSnapshot(
+            "RM-SCREW-02", "M4螺丝", 4.0, "盒",
+            conversion_factor=10.0, stock_qty=40.0, stock_uom="Nos",
+        ),
+    ]
+
+    diff_1_2 = compute_bom_version_diff(v1, v2, previous_bom_qty=1.0, current_bom_qty=10.0)
+    assert diff_1_2.unchanged_count == 1
+    assert len(diff_1_2.changed) == 1
+    assert diff_1_2.changed[0].item_code == "RM-STEEL-01"
+    assert diff_1_2.changed[0].old_qty == 2.0
+    assert diff_1_2.changed[0].new_qty == 2.5
+    assert diff_1_2.changed[0].delta == 0.5
+    assert diff_1_2.changed[0].uom == "Kg"
+
+    # V3 changes RM-SCREW-02 from 4 盒 (4.0 Nos/unit) to 5 盒 (5.0 Nos/unit) on batch size 10
+    v3 = [
+        BOMItemSnapshot(
+            "RM-STEEL-01", "304不锈钢板", 25.0, "Kg",
+            conversion_factor=1.0, stock_qty=25.0, stock_uom="Kg",
+        ),
+        BOMItemSnapshot(
+            "RM-SCREW-02", "M4螺丝", 5.0, "盒",
+            conversion_factor=10.0, stock_qty=50.0, stock_uom="Nos",
+        ),
+    ]
+    diff_2_3 = compute_bom_version_diff(v2, v3, previous_bom_qty=10.0, current_bom_qty=10.0)
+    assert diff_2_3.unchanged_count == 1
+    assert len(diff_2_3.changed) == 1
+    assert diff_2_3.changed[0].item_code == "RM-SCREW-02"
+    assert diff_2_3.changed[0].old_qty == 4.0
+    assert diff_2_3.changed[0].new_qty == 5.0
+    assert diff_2_3.changed[0].delta == 1.0
+    assert diff_2_3.changed[0].uom == "Nos"
+
+    with pytest.raises(ValueError, match="产出数量"):
+        compute_bom_version_diff(v1, v2, previous_bom_qty=0.0, current_bom_qty=10.0)
+
+
+def test_bom_stage_version_status_guards_and_v1_v2_v3_chain() -> None:
+    now = datetime(2026, 12, 13, 18, 10, 0)
+
+    # Drafting allowed in editable stages when no active BOM exists
+    for stage in (STAGE_PARALLEL_RD, STAGE_PENDING_RELEASE, STAGE_PENDING_BOM):
+        validate_bom_draft_allowed(
+            current_stage=stage,
+            active_bom="",
+            bom_review_status="未开始",
+        )
+
+    # Cancelled or post-BOM stages reject draft/submit/approve/reject
+    for bad_stage in (STAGE_CANCELLED, STAGE_PENDING_PR):
+        with pytest.raises(ValueError):
+            validate_bom_draft_allowed(
+                current_stage=bad_stage,
+                active_bom="",
+                bom_review_status="未开始",
+            )
+        with pytest.raises(ValueError):
+            validate_bom_submit_allowed(
+                current_stage=bad_stage,
+                active_bom="BOM-001",
+                tracker_review_status=BOM_DRAFT,
+                target_bom="BOM-001",
+                bom_review_status=BOM_DRAFT,
+            )
+        with pytest.raises(ValueError):
+            validate_bom_approve_allowed(
+                current_stage=bad_stage,
+                active_bom="BOM-001",
+                tracker_review_status=BOM_PENDING_REVIEW,
+                target_bom="BOM-001",
+                bom_review_status=BOM_PENDING_REVIEW,
+            )
+        with pytest.raises(ValueError):
+            validate_bom_reject_allowed(
+                current_stage=bad_stage,
+                active_bom="BOM-001",
+                tracker_review_status=BOM_PENDING_REVIEW,
+                target_bom="BOM-001",
+                bom_review_status=BOM_PENDING_REVIEW,
+                reject_reason="尝试越界驳回",
+            )
+
+    # Cannot create second draft alongside an existing draft or pending-review active BOM
+    with pytest.raises(ValueError, match="有效版本"):
+        validate_bom_draft_allowed(
+            current_stage=STAGE_PENDING_BOM,
+            active_bom="BOM-001",
+            bom_review_status=BOM_DRAFT,
+            target_bom="",
+        )
+    with pytest.raises(ValueError, match="审核中"):
+        validate_bom_draft_allowed(
+            current_stage=STAGE_PENDING_BOM,
+            active_bom="BOM-001",
+            bom_review_status=BOM_PENDING_REVIEW,
+            target_bom="BOM-001",
+        )
+    # Rejection clone is explicitly allowed to insert next revision while V1 transitions
+    validate_bom_draft_allowed(
+        current_stage=STAGE_PENDING_BOM,
+        active_bom="BOM-001",
+        bom_review_status=BOM_PENDING_REVIEW,
+        target_bom="",
+        is_rejection_clone=True,
+    )
+
+    # Simulate V1 -> V2 -> V3 consecutive rejections then approval
+    stage = STAGE_PENDING_BOM
+    active = "BOM-001"
+    status = BOM_DRAFT
+
+    validate_bom_submit_allowed(
+        current_stage=stage,
+        active_bom=active,
+        tracker_review_status=status,
+        target_bom="BOM-001",
+        bom_review_status=BOM_DRAFT,
+    )
+    upd, _ = build_bom_submitted_tracker_update(
+        current_stage=stage,
+        bom_name="BOM-001",
+        revision_no=1,
+        diff_summary="初版",
+        actor="struct@epower.local",
+        actor_role="结构工程师",
+        now=now,
+    )
+    status = upd["bom_review_status"]
+
+    # Reject V1 -> creates V2
+    validate_bom_reject_allowed(
+        current_stage=stage,
+        active_bom=active,
+        tracker_review_status=status,
+        target_bom="BOM-001",
+        bom_review_status=BOM_PENDING_REVIEW,
+        reject_reason="V1 缺少防松螺母",
+    )
+    upd, _ = build_bom_rejected_tracker_update(
+        current_stage=stage,
+        rejected_bom="BOM-001",
+        next_draft_bom="BOM-002",
+        reject_reason="V1 缺少防松螺母",
+        actor="lead@epower.local",
+        actor_role="研发主管",
+        now=now,
+    )
+    active = upd["active_bom"]
+    status = upd["bom_review_status"]
+
+    # Editing V2 draft after V1 rejection must be allowed while tracker status is BOM_REJECTED
+    validate_bom_draft_allowed(
+        current_stage=stage,
+        active_bom=active,
+        bom_review_status=status,
+        target_bom="BOM-002",
+        target_bom_status=BOM_DRAFT,
+    )
+
+    # Historical V1 cannot be submitted/approved/rejected
+    with pytest.raises(ValueError):
+        validate_bom_approve_allowed(
+            current_stage=stage,
+            active_bom=active,
+            tracker_review_status=status,
+            target_bom="BOM-001",
+            bom_review_status=BOM_REJECTED,
+        )
+
+    # Submit V2 -> Reject V2 -> creates V3
+    validate_bom_submit_allowed(
+        current_stage=stage,
+        active_bom=active,
+        tracker_review_status=status,
+        target_bom="BOM-002",
+        bom_review_status=BOM_DRAFT,
+    )
+    upd, _ = build_bom_submitted_tracker_update(
+        current_stage=stage,
+        bom_name="BOM-002",
+        revision_no=2,
+        diff_summary="新增防松螺母",
+        actor="struct@epower.local",
+        actor_role="结构工程师",
+        now=now,
+    )
+    status = upd["bom_review_status"]
+
+    validate_bom_reject_allowed(
+        current_stage=stage,
+        active_bom=active,
+        tracker_review_status=status,
+        target_bom="BOM-002",
+        bom_review_status=BOM_PENDING_REVIEW,
+        reject_reason="V2 螺丝单耗偏低",
+    )
+    upd, _ = build_bom_rejected_tracker_update(
+        current_stage=stage,
+        rejected_bom="BOM-002",
+        next_draft_bom="BOM-003",
+        reject_reason="V2 螺丝单耗偏低",
+        actor="lead@epower.local",
+        actor_role="研发主管",
+        now=now,
+    )
+    active = upd["active_bom"]
+    status = upd["bom_review_status"]
+
+    # Submit V3 -> Approve V3 -> locks tracker at STAGE_PENDING_PR
+    validate_bom_submit_allowed(
+        current_stage=stage,
+        active_bom=active,
+        tracker_review_status=status,
+        target_bom="BOM-003",
+        bom_review_status=BOM_DRAFT,
+    )
+    upd, _ = build_bom_submitted_tracker_update(
+        current_stage=stage,
+        bom_name="BOM-003",
+        revision_no=3,
+        diff_summary="螺丝单耗调整",
+        actor="struct@epower.local",
+        actor_role="结构工程师",
+        now=now,
+    )
+    status = upd["bom_review_status"]
+
+    validate_bom_approve_allowed(
+        current_stage=stage,
+        active_bom=active,
+        tracker_review_status=status,
+        target_bom="BOM-003",
+        bom_review_status=BOM_PENDING_REVIEW,
+    )
+    upd, _ = build_bom_approved_tracker_update(
+        current_stage=stage,
+        bom_name="BOM-003",
+        actor="lead@epower.local",
+        actor_role="研发主管",
+        now=now,
+    )
+    stage = upd["current_stage"]
+    status = upd["bom_review_status"]
+
+    assert stage == STAGE_PENDING_PR
+    assert status == BOM_APPROVED
+    with pytest.raises(ValueError, match="审核通过"):
+        validate_bom_draft_allowed(
+            current_stage=STAGE_PENDING_BOM,  # even if stage check weren't first
+            active_bom=active,
+            bom_review_status=BOM_APPROVED,
+            target_bom="",
+        )
+    with pytest.raises(ValueError):
+        validate_bom_draft_allowed(
+            current_stage=stage,
+            active_bom=active,
+            bom_review_status=status,
+            target_bom="BOM-003",
+        )

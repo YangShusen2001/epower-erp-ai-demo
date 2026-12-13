@@ -18,6 +18,7 @@ from epower_erp.rules.bom_review import (
     BOM_ACTION_APPROVE,
     BOM_APPROVED,
     BOM_DRAFT,
+    BOM_EDITABLE_STAGES,
     BOM_REJECTED,
     BOMItemSnapshot,
     build_bom_approved_tracker_update,
@@ -25,7 +26,9 @@ from epower_erp.rules.bom_review import (
     can_review_bom,
     compute_bom_version_diff,
     validate_bom_approval_prerequisites,
+    validate_bom_approve_allowed,
     validate_bom_approver,
+    validate_bom_draft_allowed,
     validate_bom_not_rejected,
     validate_bom_submit_for_review,
 )
@@ -36,12 +39,21 @@ def bom_items_to_snapshots(bom_doc: Any) -> list[BOMItemSnapshot]:
     """Convert a Frappe BOM document's items child table into pure snapshots."""
     snapshots: list[BOMItemSnapshot] = []
     for row in bom_doc.get("items") or []:
+        raw_stock_qty = row.get("stock_qty")
+        stock_qty = (
+            float(raw_stock_qty)
+            if raw_stock_qty not in (None, "") and float(raw_stock_qty or 0) > 0
+            else None
+        )
         snapshots.append(
             BOMItemSnapshot(
                 item_code=str(row.get("item_code") or ""),
                 item_name=str(row.get("item_name") or row.get("item_code") or ""),
                 qty=float(row.get("qty") or 0),
                 uom=str(row.get("uom") or row.get("stock_uom") or ""),
+                conversion_factor=float(row.get("conversion_factor") or 1.0),
+                stock_qty=stock_qty,
+                stock_uom=str(row.get("stock_uom") or row.get("uom") or ""),
             )
         )
     return snapshots
@@ -61,13 +73,16 @@ def compute_diff_summary_against_previous(bom_doc: Any) -> str:
     diff = compute_bom_version_diff(
         bom_items_to_snapshots(prev_doc),
         bom_items_to_snapshots(bom_doc),
+        previous_bom_qty=float(prev_doc.get("quantity") or 1.0),
+        current_bom_qty=float(bom_doc.get("quantity") or 1.0),
     )
     return diff.summary
 
 
 def on_bom_validate(doc: Any, method: str | None = None) -> None:
     """Guard draft BOM edits on tracked SO lines and keep rejected revisions immutable."""
-    if not doc.get("epower_so_line_tracker") or doc.docstatus != 0:
+    tracker_name = doc.get("epower_so_line_tracker")
+    if not tracker_name or doc.docstatus != 0:
         return
 
     user = frappe.session.user or "Administrator"
@@ -87,6 +102,32 @@ def on_bom_validate(doc: Any, method: str | None = None) -> None:
             frappe.ValidationError,
         )
 
+    if (
+        not getattr(doc.flags, "epower_review_transition", False)
+        and not getattr(doc.flags, "epower_marking_rejected", False)
+        and frappe.db.exists("SO Line Tracker", tracker_name)
+    ):
+        tracker_info = frappe.db.get_value(
+            "SO Line Tracker",
+            tracker_name,
+            ["current_stage", "active_bom", "bom_review_status"],
+            as_dict=True,
+        )
+        if tracker_info:
+            try:
+                validate_bom_draft_allowed(
+                    current_stage=str(tracker_info.get("current_stage") or ""),
+                    active_bom=str(tracker_info.get("active_bom") or ""),
+                    bom_review_status=str(tracker_info.get("bom_review_status") or ""),
+                    target_bom="" if doc.is_new() else str(doc.name or ""),
+                    target_bom_status=str(doc.get("epower_bom_review_status") or BOM_DRAFT),
+                    is_rejection_clone=bool(
+                        getattr(doc.flags, "epower_is_rejection_clone", False)
+                    ),
+                )
+            except ValueError as exc:
+                frappe.throw(_(str(exc)), frappe.ValidationError)
+
     if not doc.get("epower_revision_no"):
         doc.epower_revision_no = 1
     if not doc.get("epower_bom_review_status"):
@@ -105,9 +146,24 @@ def on_bom_update(doc: Any, method: str | None = None) -> None:
     if not frappe.db.exists("SO Line Tracker", tracker_name):
         return
 
-    current_status = frappe.db.get_value("SO Line Tracker", tracker_name, "bom_review_status")
+    tracker_info = frappe.db.get_value(
+        "SO Line Tracker",
+        tracker_name,
+        ["current_stage", "active_bom", "bom_review_status"],
+        as_dict=True,
+    )
+    if not tracker_info:
+        return
+    if tracker_info.get("current_stage") not in BOM_EDITABLE_STAGES:
+        return
+    if tracker_info.get("bom_review_status") == BOM_APPROVED:
+        return
+    existing_active = tracker_info.get("active_bom")
+    if existing_active and existing_active != doc.name:
+        return
+
     updates: dict[str, Any] = {"active_bom": doc.name}
-    if current_status in (None, "", "未开始"):
+    if tracker_info.get("bom_review_status") in (None, "", "未开始"):
         updates["bom_review_status"] = BOM_DRAFT
     frappe.db.set_value("SO Line Tracker", tracker_name, updates)
 
@@ -137,6 +193,13 @@ def on_bom_before_submit(doc: Any, method: str | None = None) -> None:
     tracker = frappe.get_doc("SO Line Tracker", tracker_name)
     try:
         validate_bom_not_rejected(str(doc.get("epower_bom_review_status") or ""))
+        validate_bom_approve_allowed(
+            current_stage=str(tracker.get("current_stage") or ""),
+            active_bom=str(tracker.get("active_bom") or ""),
+            tracker_review_status=str(tracker.get("bom_review_status") or ""),
+            target_bom=str(doc.name or ""),
+            bom_review_status=str(doc.get("epower_bom_review_status") or ""),
+        )
         validate_bom_approval_prerequisites(
             spec_status=str(tracker.get("spec_confirm_status") or ""),
             sample_status=str(tracker.get("sample_confirm_status") or ""),

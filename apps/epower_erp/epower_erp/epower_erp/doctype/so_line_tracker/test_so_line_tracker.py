@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import frappe
@@ -21,7 +22,7 @@ from epower_erp.api.tracker import get_so_line_tracker_detail, list_so_line_trac
 from epower_erp.epower_erp.report.so_line_tracking_overview.so_line_tracking_overview import (
     execute as execute_tracking_report,
 )
-from epower_erp.rules.bom_review import BOM_APPROVED, BOM_REJECTED
+from epower_erp.rules.bom_review import BOM_APPROVED, BOM_DRAFT, BOM_REJECTED
 from epower_erp.rules.rbac import BUSINESS_ROLES, PURCHASING_ROLES
 from epower_erp.rules.rd_workflow import RELEASE_APPROVED, RELEASE_RETURNED
 from epower_erp.rules.so_tracking import (
@@ -36,6 +37,7 @@ from epower_erp.rules.so_tracking import (
 from epower_erp.setup.install import ensure_base_setup
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, nowdate
+from frappe.utils.file_manager import save_file
 
 test_ignore = [
     "Sales Order",
@@ -511,12 +513,14 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         with self.assertRaises(frappe.PermissionError):
             submit_spec_confirmation(t1, remark="越权提交")
 
-        # Line 2: only 符方 passes -> 工程文员 cannot release yet
+        # Line 2: only 符方 passes -> 工程文员 cannot release or return yet (only in 待物料放行)
         frappe.set_user(TEST_USERS["研发工程"])
         submit_spec_confirmation(t2, remark="L2符方通过")
         frappe.set_user(TEST_USERS["工程文员"])
         with self.assertRaises(frappe.ValidationError):
             approve_material_release(t2, note="未打样尝试放行")
+        with self.assertRaises(frappe.ValidationError):
+            return_material_release(t2, reason="并行确认阶段越界退回", target="spec")
 
         # Line 1: parallel 符方 + PDF & 样板确认 + PNG with mutual visibility
         frappe.set_user(TEST_USERS["研发工程"])
@@ -571,7 +575,9 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
     def test_bom_drafting_hard_gate_no_self_approval_and_multi_round_rejection(self) -> None:
         frappe.set_user(TEST_USERS["销售跟单"])
         so = self._create_and_submit_two_line_so()
-        t1 = list_so_line_trackers(sales_order=so.name)[0]["name"]
+        trackers = list_so_line_trackers(sales_order=so.name)
+        t1 = trackers[0]["name"]
+        t2 = trackers[1]["name"]
 
         # Ensure a dual-role user (结构工程师 + 研发主管) cannot self-approve own BOM
         dual_email = "test-dual-eng-lead@epower.local"
@@ -601,33 +607,36 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         bom_v1 = draft_res["bom_name"]
         upload_tracker_attachment(t1, "bom-assembly.pdf", SAMPLE_PDF_B64, category="BOM")
 
-        # Hard gate 1: 研发主管 CANNOT approve BOM before 符方 + 样板确认 + 物料放行
+        # Hard gate 1: 研发主管 CANNOT approve even a submitted early BOM before release
+        submit_bom_for_review(bom_v1, revision_note="初版结构拆解")
         frappe.set_user(TEST_USERS["研发主管"])
         with self.assertRaises(frappe.ValidationError):
             approve_bom(bom_v1)
 
-        # Hard gate 2: self-approval forbidden even after release
+        # Hard gate 2 (tested on line 2): self-approval forbidden even after release
+        frappe.set_user(TEST_USERS["研发工程"])
+        submit_spec_confirmation(t2, remark="L2符方通过")
+        frappe.set_user(TEST_USERS["研发项目"])
+        submit_sample_confirmation(t2, remark="L2样板通过")
+        frappe.set_user(TEST_USERS["工程文员"])
+        approve_material_release(t2, note="L2物料放行通过")
+
         frappe.set_user(dual_email)
         dual_bom = create_bom_draft_for_tracker(
-            t1,
+            t2,
             items=[{"item_code": self.rm_steel, "qty": 2.0}],
         )["bom_name"]
+        submit_bom_for_review(dual_bom, revision_note="双岗测试提交")
+        with self.assertRaises(frappe.PermissionError):
+            approve_bom(dual_bom)
 
-        # Complete parallel confirmations + material release
+        # Complete parallel confirmations + material release on line 1
         frappe.set_user(TEST_USERS["研发工程"])
         submit_spec_confirmation(t1, remark="符方通过")
         frappe.set_user(TEST_USERS["研发项目"])
         submit_sample_confirmation(t1, remark="样板通过")
         frappe.set_user(TEST_USERS["工程文员"])
         approve_material_release(t1, note="物料放行通过")
-
-        frappe.set_user(dual_email)
-        with self.assertRaises(frappe.PermissionError):
-            approve_bom(dual_bom)
-
-        # 结构工程师 submits BOM v1 for review
-        frappe.set_user(TEST_USERS["结构工程师"])
-        submit_bom_for_review(bom_v1, revision_note="初版结构拆解")
 
         # 研发主管 rejects BOM v1 with reason -> v2 draft created preserving v1 items
         frappe.set_user(TEST_USERS["研发主管"])
@@ -692,3 +701,229 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
             [log["action"] for log in detail["bom_review_logs"]],
             ["提交审核", "驳回", "提交审核", "审核通过"],
         )
+
+    def test_bom_v1_v2_v3_consecutive_rejections_unit_diff_and_post_approval_lock(self) -> None:
+        frappe.set_user("Administrator")
+        if not frappe.db.exists("UOM", "盒"):
+            frappe.get_doc({"doctype": "UOM", "uom_name": "盒"}).insert(ignore_permissions=True)
+        screw_item = frappe.get_doc("Item", self.rm_screw)
+        if not any(row.uom == "盒" for row in (screw_item.uoms or [])):
+            screw_item.append("uoms", {"uom": "盒", "conversion_factor": 10.0})
+            screw_item.save(ignore_permissions=True)
+
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so = self._create_and_submit_two_line_so()
+        t1 = list_so_line_trackers(sales_order=so.name)[0]["name"]
+
+        cancel_so = self._create_and_submit_two_line_so()
+        t_cancel = list_so_line_trackers(sales_order=cancel_so.name)[0]["name"]
+        frappe.set_user("Administrator")
+        cancel_so.cancel()
+
+        # Cancelled tracker blocks BOM drafting immediately
+        frappe.set_user(TEST_USERS["结构工程师"])
+        with self.assertRaises(frappe.ValidationError):
+            create_bom_draft_for_tracker(
+                t_cancel,
+                items=[{"item_code": self.rm_steel, "qty": 1.0}],
+            )
+
+        # Advance t1 through R&D confirmations + material release
+        frappe.set_user(TEST_USERS["研发工程"])
+        submit_spec_confirmation(t1, remark="V123符方确认通过")
+        frappe.set_user(TEST_USERS["研发项目"])
+        submit_sample_confirmation(t1, remark="V123样板确认通过")
+        frappe.set_user(TEST_USERS["工程文员"])
+        approve_material_release(t1, note="V123物料放行通过")
+
+        # 结构工程师 creates V1 draft with extra item metadata & attached BOM PDF
+        frappe.set_user(TEST_USERS["结构工程师"])
+        bom_v1 = create_bom_draft_for_tracker(
+            t1,
+            items=[
+                {"item_code": self.rm_steel, "qty": 2.0},
+                {"item_code": self.rm_screw, "qty": 4.0},
+            ],
+        )["bom_name"]
+        v1_doc = frappe.get_doc("BOM", bom_v1)
+        for row in v1_doc.items:
+            if row.item_code == self.rm_steel:
+                row.description = "主壳体304不锈钢板材"
+                row.source_warehouse = self.warehouse
+        v1_doc.save()
+        v1_file = save_file(
+            "v1-assembly.pdf",
+            base64.b64decode(SAMPLE_PDF_B64) + b"\n%v1-bom-spec\n",
+            "BOM",
+            bom_v1,
+            is_private=1,
+        )
+
+        # Cannot create duplicate draft alongside active draft V1
+        with self.assertRaises(frappe.ValidationError):
+            create_bom_draft_for_tracker(
+                t1,
+                items=[{"item_code": self.rm_steel, "qty": 1.0}],
+            )
+
+        # Submit V1 -> cannot edit directly while 待审核
+        submit_bom_for_review(bom_v1, revision_note="初版结构BOM提交")
+        v1_doc.reload()
+        v1_doc.items[0].qty = 99.0
+        with self.assertRaises(frappe.ValidationError):
+            v1_doc.save()
+
+        # Blank reject reason rejected
+        frappe.set_user(TEST_USERS["研发主管"])
+        with self.assertRaises(frappe.ValidationError):
+            reject_bom(bom_v1, reject_reason="  ")
+
+        # 1st Rejection: V1 -> V2 preserves item fields + attachment
+        rej1 = reject_bom(
+            bom_v1,
+            reject_reason="请按10件批量基数编制，并用盒装核算M4螺丝，钢板单耗调至2.5",
+        )
+        bom_v2 = rej1["next_draft_bom"]
+        self.assertEqual(rej1["next_revision_no"], 2)
+
+        v2_doc = frappe.get_doc("BOM", bom_v2)
+        self.assertEqual(v2_doc.epower_bom_review_status, BOM_DRAFT)
+        self.assertEqual(v2_doc.epower_previous_bom, bom_v1)
+        steel_v2 = next(r for r in v2_doc.items if r.item_code == self.rm_steel)
+        self.assertEqual(steel_v2.description, "主壳体304不锈钢板材")
+        self.assertEqual(steel_v2.source_warehouse, self.warehouse)
+        v2_files = frappe.get_all(
+            "File",
+            filters={"attached_to_doctype": "BOM", "attached_to_name": bom_v2},
+            fields=["file_name"],
+        )
+        self.assertIn(v1_file.file_name, [f["file_name"] for f in v2_files])
+
+        # Historical V1 cannot be re-submitted, rejected, or approved
+        frappe.set_user(TEST_USERS["结构工程师"])
+        with self.assertRaises(frappe.ValidationError):
+            submit_bom_for_review(bom_v1, revision_note="历史版本重提")
+        frappe.set_user(TEST_USERS["研发主管"])
+        with self.assertRaises(frappe.ValidationError):
+            reject_bom(bom_v1, reject_reason="重复驳回V1")
+        with self.assertRaises(frappe.ValidationError):
+            approve_bom(bom_v1)
+
+        # Edit V2: output quantity = 10, RM-STEEL = 25 (2.5/unit), RM-SCREW = 4 盒 (4.0 Nos/unit!)
+        frappe.set_user(TEST_USERS["结构工程师"])
+        v2_doc.quantity = 10.0
+        for row in v2_doc.items:
+            if row.item_code == self.rm_steel:
+                row.qty = 25.0
+            elif row.item_code == self.rm_screw:
+                row.uom = "盒"
+                row.conversion_factor = 10.0
+                row.qty = 4.0
+        v2_doc.save()
+        submit_bom_for_review(
+            bom_v2,
+            revision_note="改为10件批量：钢板25Kg(2.5/件)，M4螺丝4盒(4/件不变)",
+        )
+
+        # Verify V1->V2 per-unit diff: screw unchanged (4.0 == 40/10), steel +0.5/unit
+        frappe.set_user(TEST_USERS["研发主管"])
+        diff_v2 = get_bom_version_diff(bom_v2)
+        self.assertAlmostEqual(float(diff_v2["current_bom_qty"]), 10.0)
+        self.assertEqual(diff_v2["unchanged_count"], 1)
+        self.assertEqual(len(diff_v2["changed"]), 1)
+        self.assertEqual(diff_v2["changed"][0]["item_code"], self.rm_steel)
+        self.assertAlmostEqual(float(diff_v2["changed"][0]["old_qty"]), 2.0)
+        self.assertAlmostEqual(float(diff_v2["changed"][0]["new_qty"]), 2.5)
+        self.assertAlmostEqual(float(diff_v2["changed"][0]["delta"]), 0.5)
+
+        # 2nd Rejection: V2 -> V3 preserves qty=10, UOM conversion, fields, attachment
+        rej2 = reject_bom(bom_v2, reject_reason="需将M4螺丝单耗提高至每件5颗并增加防松螺母")
+        bom_v3 = rej2["next_draft_bom"]
+        self.assertEqual(rej2["next_revision_no"], 3)
+
+        v3_doc = frappe.get_doc("BOM", bom_v3)
+        self.assertEqual(v3_doc.epower_bom_review_status, BOM_DRAFT)
+        self.assertEqual(v3_doc.epower_previous_bom, bom_v2)
+        self.assertAlmostEqual(float(v3_doc.quantity), 10.0)
+        screw_v3 = next(r for r in v3_doc.items if r.item_code == self.rm_screw)
+        self.assertEqual(screw_v3.uom, "盒")
+        self.assertAlmostEqual(float(screw_v3.conversion_factor), 10.0)
+        steel_v3 = next(r for r in v3_doc.items if r.item_code == self.rm_steel)
+        self.assertEqual(steel_v3.description, "主壳体304不锈钢板材")
+        self.assertEqual(steel_v3.source_warehouse, self.warehouse)
+        v3_files = frappe.get_all(
+            "File",
+            filters={"attached_to_doctype": "BOM", "attached_to_name": bom_v3},
+            fields=["file_name"],
+        )
+        self.assertIn(v1_file.file_name, [f["file_name"] for f in v3_files])
+
+        # Historical V2 is now also locked
+        with self.assertRaises(frappe.ValidationError):
+            approve_bom(bom_v2)
+
+        # Edit V3: RM-SCREW 4 盒 -> 5 盒 (5.0/unit), add RM-NUT = 10 Nos (1.0/unit)
+        frappe.set_user(TEST_USERS["结构工程师"])
+        for row in v3_doc.items:
+            if row.item_code == self.rm_screw:
+                row.qty = 5.0
+        v3_doc.append("items", {"item_code": self.rm_nut, "qty": 10.0})
+        v3_doc.save()
+        submit_bom_for_review(bom_v3, revision_note="M4螺丝调至5盒/10件，新增防松螺母10个/10件")
+
+        frappe.set_user(TEST_USERS["研发主管"])
+        diff_v3 = get_bom_version_diff(bom_v3)
+        self.assertEqual(diff_v3["unchanged_count"], 1)
+        self.assertEqual([x["item_code"] for x in diff_v3["added"]], [self.rm_nut])
+        self.assertAlmostEqual(float(diff_v3["added"][0]["qty"]), 1.0)
+        self.assertEqual(len(diff_v3["changed"]), 1)
+        self.assertEqual(diff_v3["changed"][0]["item_code"], self.rm_screw)
+        self.assertAlmostEqual(float(diff_v3["changed"][0]["old_qty"]), 4.0)
+        self.assertAlmostEqual(float(diff_v3["changed"][0]["new_qty"]), 5.0)
+        self.assertAlmostEqual(float(diff_v3["changed"][0]["delta"]), 1.0)
+
+        # Approve V3 -> transitions to 待采购请购
+        app3 = approve_bom(bom_v3)
+        self.assertEqual(app3["docstatus"], 1)
+        self.assertEqual(app3["review_status"], BOM_APPROVED)
+
+        detail = get_so_line_tracker_detail(t1)
+        self.assertEqual(detail["current_stage"], STAGE_PENDING_PR)
+        self.assertEqual(detail["linked_documents"]["bom"], bom_v3)
+        self.assertEqual(detail["active_bom_info"]["name"], bom_v3)
+        self.assertEqual(len(detail["bom_review_logs"]), 6)
+        self.assertEqual(
+            [log["action"] for log in detail["bom_review_logs"]],
+            ["提交审核", "驳回", "提交审核", "驳回", "提交审核", "审核通过"],
+        )
+
+        # P1-1 & P1-2: Approved active_bom cannot be overwritten, re-submitted, or rewound
+        frappe.set_user(TEST_USERS["结构工程师"])
+        with self.assertRaises(frappe.ValidationError):
+            create_bom_draft_for_tracker(
+                t1,
+                items=[{"item_code": self.rm_steel, "qty": 1.0}],
+            )
+        rogue_bom = frappe.get_doc(
+            {
+                "doctype": "BOM",
+                "item": self.fg_item_1,
+                "company": self.company,
+                "currency": "CNY",
+                "quantity": 1,
+                "rm_cost_as_per": "Valuation Rate",
+                "epower_so_line_tracker": t1,
+                "items": [{"item_code": self.rm_steel, "qty": 1.0}],
+            }
+        )
+        with self.assertRaises(frappe.ValidationError):
+            rogue_bom.insert()
+
+        frappe.set_user(TEST_USERS["研发主管"])
+        with self.assertRaises(frappe.ValidationError):
+            reject_bom(bom_v3, reject_reason="尝试越界驳回已通过BOM")
+
+        tracker_after = frappe.get_doc("SO Line Tracker", t1)
+        self.assertEqual(tracker_after.current_stage, STAGE_PENDING_PR)
+        self.assertEqual(tracker_after.active_bom, bom_v3)
+        self.assertEqual(tracker_after.bom_review_status, BOM_APPROVED)
