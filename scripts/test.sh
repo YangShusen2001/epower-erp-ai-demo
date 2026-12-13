@@ -18,6 +18,8 @@ run_container() {
     echo "Docker is not installed or not in PATH." >&2
     exit 1
   fi
+  echo "==> Ensuring allow_tests is enabled for site '${SITE_NAME}'..."
+  docker compose exec -T backend bench --site "${SITE_NAME}" set-config -p allow_tests 1
   echo "==> Running Frappe container bench run-tests for epower_erp on site '${SITE_NAME}'..."
   docker compose exec -T backend bench --site "${SITE_NAME}" run-tests --app epower_erp
 }

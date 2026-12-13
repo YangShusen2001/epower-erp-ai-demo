@@ -27,6 +27,11 @@ SALES_MASTER_READ_DOCTYPES: tuple[str, ...] = (
     "Price List",
     "Customer Group",
     "Territory",
+    "Item Group",
+    "Address",
+    "Contact",
+    "Tax Category",
+    "Terms and Conditions",
 )
 
 PURCHASING_MASTER_READ_DOCTYPES: tuple[str, ...] = (

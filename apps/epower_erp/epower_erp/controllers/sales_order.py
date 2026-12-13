@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 import frappe
@@ -79,17 +80,7 @@ def on_sales_order_submit(doc: Any, method: str | None = None) -> None:
                 "blocking_reason": spec.blocking_reason,
                 "current_owner_roles": spec.current_owner_roles,
                 "stage_entered_at": spec.stage_entered_at,
-                "history": [
-                    {
-                        "event_time": spec.initial_history.event_time,
-                        "event_type": spec.initial_history.event_type,
-                        "from_stage": spec.initial_history.from_stage,
-                        "to_stage": spec.initial_history.to_stage,
-                        "actor": spec.initial_history.actor,
-                        "actor_role": spec.initial_history.actor_role,
-                        "note": spec.initial_history.note,
-                    }
-                ],
+                "history": [asdict(spec.initial_history)],
             }
         )
         tracker.insert(ignore_permissions=True)
@@ -116,16 +107,5 @@ def on_sales_order_cancel(doc: Any, method: str | None = None) -> None:
         )
         for fieldname, value in updates.items():
             tracker.set(fieldname, value)
-        tracker.append(
-            "history",
-            {
-                "event_time": history.event_time,
-                "event_type": history.event_type,
-                "from_stage": history.from_stage,
-                "to_stage": history.to_stage,
-                "actor": history.actor,
-                "actor_role": history.actor_role,
-                "note": history.note,
-            },
-        )
+        tracker.append("history", asdict(history))
         tracker.save(ignore_permissions=True)

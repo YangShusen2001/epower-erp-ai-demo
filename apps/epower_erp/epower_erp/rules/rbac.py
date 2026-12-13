@@ -70,23 +70,26 @@ def _is_guest(user: str | None) -> bool:
     return user is not None and user in ("", "Guest")
 
 
-def can_view_purchase_pricing(roles: Iterable[str], user: str | None = None) -> bool:
-    """Return True iff the user is Administrator or holds a purchasing/admin role."""
+def _has_any_role(
+    roles: Iterable[str],
+    allowed_roles: frozenset[str],
+    user: str | None = None,
+) -> bool:
     if _is_guest(user):
         return False
     if user == "Administrator":
         return True
-    role_set = set(roles)
-    return bool(role_set & PRIVILEGED_PURCHASING_ROLES)
+    return bool(set(roles) & allowed_roles)
+
+
+def can_view_purchase_pricing(roles: Iterable[str], user: str | None = None) -> bool:
+    """Return True iff the user is Administrator or holds a purchasing/admin role."""
+    return _has_any_role(roles, PRIVILEGED_PURCHASING_ROLES, user=user)
 
 
 def can_access_tracker_view(roles: Iterable[str], user: str | None = None) -> bool:
     """Return True for logged-in users with any canonical business role or admin role."""
-    if _is_guest(user):
-        return False
-    if user == "Administrator":
-        return True
-    return bool(set(roles) & AUTHORIZED_TRACKER_ROLES)
+    return _has_any_role(roles, AUTHORIZED_TRACKER_ROLES, user=user)
 
 
 def can_read_purchase_order(roles: Iterable[str], user: str | None = None) -> bool:

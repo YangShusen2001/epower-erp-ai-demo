@@ -42,6 +42,20 @@ TRACKER_FIELDS: tuple[str, ...] = (
     "linked_purchase_orders",
 )
 
+HISTORY_FIELDS: tuple[str, ...] = (
+    "event_time",
+    "event_type",
+    "from_stage",
+    "to_stage",
+    "actor",
+    "actor_role",
+    "note",
+)
+
+
+def _row_to_history_dict(row: Any) -> dict[str, Any]:
+    return {field: row.get(field) for field in HISTORY_FIELDS}
+
 
 def _require_tracker_access() -> tuple[str, list[str]]:
     user = frappe.session.user or "Guest"
@@ -57,21 +71,12 @@ def _fetch_history_rows(tracker_names: list[str]) -> dict[str, list[dict[str, An
     rows = frappe.get_all(
         "SO Line Tracker History",
         filters={"parent": ["in", tracker_names], "parenttype": "SO Line Tracker"},
-        fields=[
-            "parent",
-            "event_time",
-            "event_type",
-            "from_stage",
-            "to_stage",
-            "actor",
-            "actor_role",
-            "note",
-        ],
+        fields=["parent", *HISTORY_FIELDS],
         order_by="event_time asc, idx asc",
     )
     grouped: dict[str, list[dict[str, Any]]] = {name: [] for name in tracker_names}
     for row in rows:
-        grouped.setdefault(row["parent"], []).append(dict(row))
+        grouped.setdefault(row["parent"], []).append(_row_to_history_dict(row))
     return grouped
 
 
@@ -123,18 +128,7 @@ def get_so_line_tracker_detail(tracker_name: str) -> dict[str, Any]:
 
     tracker_doc = frappe.get_doc("SO Line Tracker", tracker_name)
     tracker_dict = {field: tracker_doc.get(field) for field in TRACKER_FIELDS}
-    history_rows = [
-        {
-            "event_time": row.get("event_time"),
-            "event_type": row.get("event_type"),
-            "from_stage": row.get("from_stage"),
-            "to_stage": row.get("to_stage"),
-            "actor": row.get("actor"),
-            "actor_role": row.get("actor_role"),
-            "note": row.get("note"),
-        }
-        for row in (tracker_doc.get("history") or [])
-    ]
+    history_rows = [_row_to_history_dict(row) for row in (tracker_doc.get("history") or [])]
     return build_tracker_view_payload(
         tracker=tracker_dict,
         history_rows=history_rows,
