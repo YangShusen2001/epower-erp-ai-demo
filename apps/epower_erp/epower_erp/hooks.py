@@ -14,12 +14,19 @@ after_migrate = "epower_erp.setup.install.after_migrate"
 
 doctype_js = {
     "Sales Order": "public/js/sales_order.js",
+    "BOM": "public/js/bom.js",
 }
 
 doc_events = {
     "Sales Order": {
         "on_submit": "epower_erp.controllers.sales_order.on_sales_order_submit",
         "on_cancel": "epower_erp.controllers.sales_order.on_sales_order_cancel",
+    },
+    "BOM": {
+        "validate": "epower_erp.controllers.bom.on_bom_validate",
+        "on_update": "epower_erp.controllers.bom.on_bom_update",
+        "before_submit": "epower_erp.controllers.bom.on_bom_before_submit",
+        "on_submit": "epower_erp.controllers.bom.on_bom_submit",
     },
 }
 
@@ -35,4 +42,10 @@ permission_query_conditions = {
 has_permission = {
     "Purchase Order": "epower_erp.permissions.purchasing.has_purchase_order_permission",
     "Item Price": "epower_erp.permissions.purchasing.has_item_price_permission",
+}
+
+override_whitelisted_methods = {
+    "frappe.desk.page.setup_wizard.setup_wizard.setup_complete": (
+        "epower_erp.setup.setup_wizard.setup_complete_with_defaults"
+    ),
 }

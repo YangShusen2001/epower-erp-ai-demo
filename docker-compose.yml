@@ -86,6 +86,8 @@ services:
       ERPNEXT_ADMIN_PASSWORD: ${ERPNEXT_ADMIN_PASSWORD:-change-me-admin}
       DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-change-me-db-root}
       ERPNEXT_DEFAULT_LANG: ${ERPNEXT_DEFAULT_LANG:-zh}
+      ERPNEXT_DEFAULT_COUNTRY: ${ERPNEXT_DEFAULT_COUNTRY:-China}
+      ERPNEXT_DEFAULT_CURRENCY: ${ERPNEXT_DEFAULT_CURRENCY:-CNY}
     depends_on:
       configurator:
         condition: service_completed_successfully

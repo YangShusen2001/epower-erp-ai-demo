@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 import frappe
+from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 from frappe.permissions import add_permission, update_permission_property
 
 from epower_erp.rules.rbac import (
@@ -11,6 +12,12 @@ from epower_erp.rules.rbac import (
     PURCHASE_ORDER_ITEM_SENSITIVE_FIELDS,
     PURCHASE_ORDER_SENSITIVE_FIELDS,
     PURCHASING_ROLES,
+)
+from epower_erp.rules.setup_defaults import (
+    DEFAULT_COUNTRY,
+    DEFAULT_CURRENCY,
+    DEFAULT_LANG,
+    DEFAULT_TIMEZONE,
 )
 
 COMMON_READ_DOCTYPES: tuple[str, ...] = (
@@ -130,6 +137,56 @@ def _ensure_role_permissions() -> None:
     )
     _grant_docperm("Purchase Order", "System Manager", permlevel=1, read=1, write=1)
 
+    # 3c. Ticket 02: BOM drafting/review & native File attachment permissions
+    _grant_docperm(
+        "BOM",
+        "结构工程师",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        submit=0,
+        cancel=0,
+        report=1,
+        print=1,
+    )
+    _grant_docperm("Item Group", "结构工程师", permlevel=0, read=1)
+    _grant_docperm("Currency", "结构工程师", permlevel=0, read=1)
+    _grant_docperm("File", "结构工程师", permlevel=0, read=1, write=1, create=1)
+
+    _grant_docperm(
+        "BOM",
+        "研发主管",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=0,
+        submit=1,
+        cancel=1,
+        report=1,
+        print=1,
+    )
+    _grant_docperm("File", "研发主管", permlevel=0, read=1)
+
+    for rd_role in ("研发工程", "研发项目", "工程文员"):
+        _grant_docperm("File", rd_role, permlevel=0, read=1, create=1)
+        _grant_docperm("BOM", rd_role, permlevel=0, read=1)
+
+    _grant_docperm(
+        "BOM",
+        "System Manager",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        submit=1,
+        cancel=1,
+        delete=1,
+        report=1,
+        print=1,
+    )
+    _grant_docperm("File", "System Manager", permlevel=0, read=1, write=1, create=1, delete=1)
+
     # 4. Defense-in-depth: strip any Custom DocPerm on PO / Item Price for non-purchasing roles
     non_purchasing_roles = [r for r in BUSINESS_ROLES if r not in PURCHASING_ROLES]
     if non_purchasing_roles:
@@ -179,7 +236,18 @@ def _ensure_sensitive_field_permlevels() -> None:
 
 
 def _ensure_chinese_locale() -> None:
-    target_lang = os.environ.get("ERPNEXT_DEFAULT_LANG", "zh") or "zh"
+    target_lang = os.environ.get("ERPNEXT_DEFAULT_LANG", DEFAULT_LANG) or DEFAULT_LANG
+    target_country = (
+        os.environ.get("ERPNEXT_DEFAULT_COUNTRY", DEFAULT_COUNTRY) or DEFAULT_COUNTRY
+    )
+    target_currency = (
+        os.environ.get("ERPNEXT_DEFAULT_CURRENCY", DEFAULT_CURRENCY) or DEFAULT_CURRENCY
+    )
+
+    if frappe.db.exists("Currency", target_currency):
+        if not frappe.db.get_value("Currency", target_currency, "enabled"):
+            frappe.db.set_value("Currency", target_currency, "enabled", 1)
+
     if frappe.db.exists("DocType", "System Settings"):
         system_settings = frappe.get_single("System Settings")
         dirty = False
@@ -187,10 +255,21 @@ def _ensure_chinese_locale() -> None:
             system_settings.language = target_lang
             dirty = True
         if not system_settings.get("time_zone"):
-            system_settings.time_zone = "Asia/Shanghai"
+            system_settings.time_zone = DEFAULT_TIMEZONE
+            dirty = True
+        if not system_settings.get("country") and frappe.db.exists("Country", target_country):
+            system_settings.country = target_country
+            dirty = True
+        if not system_settings.get("currency") and frappe.db.exists("Currency", target_currency):
+            system_settings.currency = target_currency
             dirty = True
         if dirty:
             system_settings.save(ignore_permissions=True)
+
+    if not frappe.db.get_default("country") and frappe.db.exists("Country", target_country):
+        frappe.db.set_default("country", target_country)
+    if not frappe.db.get_default("currency") and frappe.db.exists("Currency", target_currency):
+        frappe.db.set_default("currency", target_currency)
 
     if frappe.db.exists("User", "Administrator"):
         admin_lang = frappe.db.get_value("User", "Administrator", "language")
@@ -198,9 +277,106 @@ def _ensure_chinese_locale() -> None:
             frappe.db.set_value("User", "Administrator", "language", target_lang)
 
 
+def _ensure_bom_custom_fields() -> None:
+    if not frappe.db.exists("DocType", "BOM"):
+        return
+    custom_fields = {
+        "BOM": [
+            {
+                "fieldname": "epower_section",
+                "fieldtype": "Section Break",
+                "label": "协同追踪与审核信息",
+                "insert_after": "item_name",
+            },
+            {
+                "fieldname": "epower_so_line_tracker",
+                "fieldtype": "Link",
+                "label": "关联销售订单行追踪",
+                "options": "SO Line Tracker",
+                "insert_after": "epower_section",
+            },
+            {
+                "fieldname": "epower_bom_review_status",
+                "fieldtype": "Select",
+                "label": "BOM审核状态",
+                "options": "草稿\n待审核\n已通过\n已驳回",
+                "default": "草稿",
+                "read_only": 1,
+                "insert_after": "epower_so_line_tracker",
+            },
+            {
+                "fieldname": "epower_revision_no",
+                "fieldtype": "Int",
+                "label": "修订版次",
+                "default": "1",
+                "read_only": 1,
+                "insert_after": "epower_bom_review_status",
+            },
+            {
+                "fieldname": "epower_previous_bom",
+                "fieldtype": "Link",
+                "label": "上一被驳回版本",
+                "options": "BOM",
+                "read_only": 1,
+                "insert_after": "epower_revision_no",
+            },
+            {
+                "fieldname": "epower_col_break",
+                "fieldtype": "Column Break",
+                "insert_after": "epower_previous_bom",
+            },
+            {
+                "fieldname": "epower_revision_note",
+                "fieldtype": "Small Text",
+                "label": "修订改动说明",
+                "insert_after": "epower_col_break",
+            },
+            {
+                "fieldname": "epower_reject_reason",
+                "fieldtype": "Small Text",
+                "label": "驳回原因",
+                "read_only": 1,
+                "insert_after": "epower_revision_note",
+            },
+            {
+                "fieldname": "epower_rejected_by",
+                "fieldtype": "Link",
+                "label": "驳回人",
+                "options": "User",
+                "read_only": 1,
+                "insert_after": "epower_reject_reason",
+            },
+            {
+                "fieldname": "epower_rejected_at",
+                "fieldtype": "Datetime",
+                "label": "驳回时间",
+                "read_only": 1,
+                "insert_after": "epower_rejected_by",
+            },
+            {
+                "fieldname": "epower_approved_by",
+                "fieldtype": "Link",
+                "label": "审核通过人",
+                "options": "User",
+                "read_only": 1,
+                "insert_after": "epower_rejected_at",
+            },
+            {
+                "fieldname": "epower_approved_at",
+                "fieldtype": "Datetime",
+                "label": "审核通过时间",
+                "read_only": 1,
+                "insert_after": "epower_approved_by",
+            },
+        ]
+    }
+    create_custom_fields(custom_fields, ignore_validate=True, update=True)
+
+
 def ensure_base_setup(commit: bool = False) -> None:
     """Idempotently configure the 9 business roles, RBAC isolation, and Chinese locale."""
     _ensure_roles()
+    _ensure_bom_custom_fields()
     _ensure_role_permissions()
     _ensure_sensitive_field_permlevels()
     _ensure_chinese_locale()

@@ -6,7 +6,7 @@ from typing import Any
 import frappe
 from frappe.utils import now_datetime
 
-from epower_erp.rules.rbac import BUSINESS_ROLES
+from epower_erp.controllers.common import apply_tracker_transition, resolve_actor_role
 from epower_erp.rules.so_tracking import (
     SalesOrderLineInput,
     build_cancel_transition,
@@ -14,22 +14,10 @@ from epower_erp.rules.so_tracking import (
 )
 
 
-def _resolve_actor_role(user: str) -> str:
-    roles = frappe.get_roles(user)
-    if "销售跟单" in roles:
-        return "销售跟单"
-    for role in BUSINESS_ROLES:
-        if role in roles:
-            return role
-    if "System Manager" in roles:
-        return "System Manager"
-    return "Administrator"
-
-
 def on_sales_order_submit(doc: Any, method: str | None = None) -> None:
     """Create one SO Line Tracker per Sales Order Item upon Sales Order submission."""
     actor = frappe.session.user or "Administrator"
-    actor_role = _resolve_actor_role(actor)
+    actor_role = resolve_actor_role(actor, preferred_role="销售跟单")
     now = now_datetime()
 
     line_inputs = [
@@ -89,7 +77,7 @@ def on_sales_order_submit(doc: Any, method: str | None = None) -> None:
 def on_sales_order_cancel(doc: Any, method: str | None = None) -> None:
     """Mark linked SO Line Trackers as cancelled when their Sales Order is cancelled."""
     actor = frappe.session.user or "Administrator"
-    actor_role = _resolve_actor_role(actor)
+    actor_role = resolve_actor_role(actor, preferred_role="销售跟单")
     now = now_datetime()
 
     tracker_names = frappe.get_all(
@@ -105,7 +93,5 @@ def on_sales_order_cancel(doc: Any, method: str | None = None) -> None:
             actor_role=actor_role,
             now=now,
         )
-        for fieldname, value in updates.items():
-            tracker.set(fieldname, value)
-        tracker.append("history", asdict(history))
+        apply_tracker_transition(tracker, updates, history)
         tracker.save(ignore_permissions=True)

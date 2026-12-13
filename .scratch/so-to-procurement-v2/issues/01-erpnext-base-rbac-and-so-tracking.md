@@ -23,3 +23,7 @@
 - **Dual-Layer Tests (`scripts/test.ps1 -Mode all`) Passed:**
   - Local Python 3.12 zero-container suite: `pytest -v` (12/12 passed), `mypy` (27 files, 0 errors), `ruff` (all checks passed).
   - Container integration suite (`bench --site erp.localhost run-tests --app epower_erp`): `Ran 3 tests in 69.891s -> OK` (multi-line SO submission by `销售跟单`, 1:1 `SO Line Tracker` creation, cross-role tracking API/report access, and RBAC blocking of `Purchase Order` / buying `Item Price` for non-purchasing roles). Note: `销售跟单` multi-line SO creation was verified via native `Sales Order` ORM & DocPerm integration tests; manual Desk browser click-through was not separately recorded.
+
+### 2026-12-13 Residual Fixes Verified
+- Added Setup Wizard country/currency/timezone normalizer (`epower_erp.rules.setup_defaults`, `epower_erp.setup.setup_wizard.setup_complete_with_defaults`) and non-destructive defaults (`China` / `CNY` / `Asia/Shanghai`) in `setup/install.py` + `docker-compose.yml`.
+- Expanded RBAC integration test to cover all 7 non-purchasing roles (`销售跟单`, `研发工程`, `研发项目`, `工程文员`, `结构工程师`, `研发主管`, `计划员`), verified via `scripts/test.ps1 -Mode all` (`21/21` unit, `6/6` container `OK`).

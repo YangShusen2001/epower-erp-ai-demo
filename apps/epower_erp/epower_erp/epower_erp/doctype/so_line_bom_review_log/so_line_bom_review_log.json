@@ -1,0 +1,85 @@
+{
+ "actions": [],
+ "creation": "2026-12-13 17:30:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "bom_name",
+  "revision_no",
+  "action",
+  "actor",
+  "action_time",
+  "reason_or_note",
+  "diff_summary",
+  "items_snapshot_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "bom_name",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "物料清单（BOM）",
+   "options": "BOM",
+   "reqd": 1
+  },
+  {
+   "fieldname": "revision_no",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "修订版次",
+   "reqd": 1
+  },
+  {
+   "fieldname": "action",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "审核动作",
+   "options": "提交审核\n驳回\n审核通过",
+   "reqd": 1
+  },
+  {
+   "fieldname": "actor",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "操作人",
+   "options": "User"
+  },
+  {
+   "fieldname": "action_time",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "操作时间"
+  },
+  {
+   "fieldname": "reason_or_note",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "原因/改动说明"
+  },
+  {
+   "fieldname": "diff_summary",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "版本差异摘要"
+  },
+  {
+   "fieldname": "items_snapshot_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "子物料快照"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-13 17:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Epower ERP",
+ "name": "SO Line BOM Review Log",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

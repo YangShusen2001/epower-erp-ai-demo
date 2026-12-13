@@ -55,6 +55,13 @@ def test_frappe_doctype_report_and_workspace_metadata_are_valid() -> None:
         / "so_line_tracker_history"
         / "so_line_tracker_history.json"
     )
+    bom_log_json_path = (
+        APP_ROOT
+        / "epower_erp"
+        / "doctype"
+        / "so_line_bom_review_log"
+        / "so_line_bom_review_log.json"
+    )
     report_json_path = (
         APP_ROOT
         / "epower_erp"
@@ -66,6 +73,7 @@ def test_frappe_doctype_report_and_workspace_metadata_are_valid() -> None:
 
     tracker_meta: dict[str, Any] = json.loads(tracker_json_path.read_text(encoding="utf-8"))
     history_meta: dict[str, Any] = json.loads(history_json_path.read_text(encoding="utf-8"))
+    bom_log_meta: dict[str, Any] = json.loads(bom_log_json_path.read_text(encoding="utf-8"))
     report_meta: dict[str, Any] = json.loads(report_json_path.read_text(encoding="utf-8"))
     workspace_meta: dict[str, Any] = json.loads(workspace_json_path.read_text(encoding="utf-8"))
 
@@ -79,11 +87,13 @@ def test_frappe_doctype_report_and_workspace_metadata_are_valid() -> None:
     assert field_by_name["spec_confirm_status"]["default"] == "待确认"
     assert field_by_name["sample_confirm_status"]["default"] == "待确认"
     assert field_by_name["history"]["options"] == "SO Line Tracker History"
+    assert field_by_name["bom_review_logs"]["options"] == "SO Line BOM Review Log"
 
     # Custom Chinese roles are granted via setup/install.py after Role creation
     assert [p["role"] for p in tracker_meta["permissions"]] == ["System Manager"]
 
     assert history_meta["istable"] == 1
+    assert bom_log_meta["istable"] == 1
     assert report_meta["ref_doctype"] == "SO Line Tracker"
     assert report_meta["report_type"] == "Script Report"
     assert workspace_meta["title"] == "离散制造协同"

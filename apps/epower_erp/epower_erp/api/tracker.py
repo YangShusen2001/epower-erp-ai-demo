@@ -129,9 +129,28 @@ def get_so_line_tracker_detail(tracker_name: str) -> dict[str, Any]:
     tracker_doc = frappe.get_doc("SO Line Tracker", tracker_name)
     tracker_dict = {field: tracker_doc.get(field) for field in TRACKER_FIELDS}
     history_rows = [_row_to_history_dict(row) for row in (tracker_doc.get("history") or [])]
-    return build_tracker_view_payload(
+    payload = build_tracker_view_payload(
         tracker=tracker_dict,
         history_rows=history_rows,
         roles=roles,
         user=user,
     )
+    payload["attachments"] = frappe.get_all(
+        "File",
+        filters={"attached_to_doctype": "SO Line Tracker", "attached_to_name": tracker_name},
+        fields=["name", "file_name", "file_url", "owner", "creation"],
+        order_by="creation asc",
+    )
+    payload["bom_review_logs"] = [
+        {
+            "bom_name": row.get("bom_name"),
+            "revision_no": row.get("revision_no"),
+            "action": row.get("action"),
+            "actor": row.get("actor"),
+            "action_time": row.get("action_time"),
+            "reason_or_note": row.get("reason_or_note"),
+            "diff_summary": row.get("diff_summary"),
+        }
+        for row in (tracker_doc.get("bom_review_logs") or [])
+    ]
+    return payload

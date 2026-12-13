@@ -43,6 +43,8 @@
   "material_request",
   "pricing_status",
   "linked_purchase_orders",
+  "section_bom_review_logs",
+  "bom_review_logs",
   "section_history",
   "history"
  ],
@@ -291,6 +293,17 @@
    "fieldname": "linked_purchase_orders",
    "fieldtype": "Small Text",
    "label": "关联采购订单（PO）"
+  },
+  {
+   "fieldname": "section_bom_review_logs",
+   "fieldtype": "Section Break",
+   "label": "BOM 审核与版本记录"
+  },
+  {
+   "fieldname": "bom_review_logs",
+   "fieldtype": "Table",
+   "label": "BOM 审核日志",
+   "options": "SO Line BOM Review Log"
   },
   {
    "fieldname": "section_history",
