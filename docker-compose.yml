@@ -1,0 +1,191 @@
+x-customizable-defaults: &customizable_defaults
+  restart: unless-stopped
+
+x-erpnext-image: &erpnext_image
+  build:
+    context: .
+    dockerfile: docker/erpnext/Dockerfile
+  image: epower-erpnext:v15
+
+services:
+  db:
+    image: mariadb:10.6
+    <<: *customizable_defaults
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --skip-innodb-read-only-compressed
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-change-me-db-root}
+      MARIADB_AUTO_UPGRADE: "1"
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_ROOT_PASSWORD:-change-me-db-root}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis-cache:
+    image: redis:6.2-alpine
+    <<: *customizable_defaults
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-queue:
+    image: redis:6.2-alpine
+    <<: *customizable_defaults
+    volumes:
+      - redis-queue-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  configurator:
+    <<: *erpnext_image
+    restart: "no"
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        printf 'frappe\nerpnext\nepower_erp\n' > sites/apps.txt
+        bench set-config -g db_host db
+        bench set-config -gp db_port 3306
+        bench set-config -g redis_cache "redis://redis-cache:6379"
+        bench set-config -g redis_queue "redis://redis-queue:6379"
+        bench set-config -g redis_socketio "redis://redis-queue:6379"
+        bench set-config -gp socketio_port 9000
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      REDIS_CACHE: redis-cache:6379
+      REDIS_QUEUE: redis-queue:6379
+      SOCKETIO_PORT: "9000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  create-site:
+    <<: *erpnext_image
+    restart: "no"
+    entrypoint: ["/usr/local/bin/epower-create-site.sh"]
+    environment:
+      ERPNEXT_SITE_NAME: ${ERPNEXT_SITE_NAME:-erp.localhost}
+      ERPNEXT_ADMIN_PASSWORD: ${ERPNEXT_ADMIN_PASSWORD:-change-me-admin}
+      DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-change-me-db-root}
+      ERPNEXT_DEFAULT_LANG: ${ERPNEXT_DEFAULT_LANG:-zh}
+    depends_on:
+      configurator:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  backend:
+    <<: [*customizable_defaults, *erpnext_image]
+    networks:
+      default:
+        aliases:
+          - erpnext
+    environment:
+      ERPNEXT_DEFAULT_LANG: ${ERPNEXT_DEFAULT_LANG:-zh}
+      ERPNEXT_SITE_NAME: ${ERPNEXT_SITE_NAME:-erp.localhost}
+    depends_on:
+      create-site:
+        condition: service_completed_successfully
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -H \"Host: $${ERPNEXT_SITE_NAME:-erp.localhost}\" http://127.0.0.1:8000/api/method/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  websocket:
+    <<: [*customizable_defaults, *erpnext_image]
+    command: ["node", "/home/frappe/frappe-bench/apps/frappe/socketio.js"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  queue-short:
+    <<: [*customizable_defaults, *erpnext_image]
+    command: ["bench", "worker", "--queue", "short,default"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  queue-long:
+    <<: [*customizable_defaults, *erpnext_image]
+    command: ["bench", "worker", "--queue", "long,default,short"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  scheduler:
+    <<: [*customizable_defaults, *erpnext_image]
+    command: ["bench", "schedule"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  frontend:
+    <<: [*customizable_defaults, *erpnext_image]
+    command: ["nginx-entrypoint.sh"]
+    environment:
+      BACKEND: backend:8000
+      FRAPPE_SITE_NAME_HEADER: ${ERPNEXT_SITE_NAME:-erp.localhost}
+      SOCKETIO: websocket:9000
+      UPSTREAM_REAL_IP_ADDRESS: 127.0.0.1
+      UPSTREAM_REAL_IP_HEADER: X-Forwarded-For
+      UPSTREAM_REAL_IP_RECURSIVE: "off"
+      PROXY_READ_TIMEOUT: "120"
+      CLIENT_MAX_BODY_SIZE: 50m
+    ports:
+      - "${ERPNEXT_HTTP_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+      websocket:
+        condition: service_started
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8080/api/method/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  db-data:
+  redis-queue-data:
+  sites:
+  logs:

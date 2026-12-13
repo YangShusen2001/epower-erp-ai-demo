@@ -1,0 +1,75 @@
+{
+ "actions": [],
+ "creation": "2026-12-13 10:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "event_time",
+  "event_type",
+  "from_stage",
+  "to_stage",
+  "actor",
+  "actor_role",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "event_time",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "流转时间",
+   "reqd": 1
+  },
+  {
+   "fieldname": "event_type",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "事件类型",
+   "reqd": 1
+  },
+  {
+   "fieldname": "from_stage",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "原阶段"
+  },
+  {
+   "fieldname": "to_stage",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "目标阶段"
+  },
+  {
+   "fieldname": "actor",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "操作人",
+   "options": "User"
+  },
+  {
+   "fieldname": "actor_role",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "操作岗位"
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "流转说明"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-13 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Epower ERP",
+ "name": "SO Line Tracker History",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

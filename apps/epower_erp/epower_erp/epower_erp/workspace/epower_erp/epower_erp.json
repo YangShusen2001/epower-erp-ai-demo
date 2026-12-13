@@ -1,0 +1,49 @@
+{
+ "charts": [],
+ "content": "[{\"id\":\"epower-header-1\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>离散制造 SO 到采购协同工作台</b></span>\",\"col\":12}},{\"id\":\"epower-shortcuts-1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"销售订单（SO）\",\"col\":4}},{\"id\":\"epower-shortcuts-2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"销售订单行追踪\",\"col\":4}},{\"id\":\"epower-shortcuts-3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"SO 行追踪总览报表\",\"col\":4}}]",
+ "creation": "2026-12-13 10:00:00.000000",
+ "custom_blocks": [],
+ "docstatus": 0,
+ "doctype": "Workspace",
+ "for_user": "",
+ "hide_custom": 0,
+ "icon": "workflow",
+ "idx": 0,
+ "is_hidden": 0,
+ "label": "离散制造协同",
+ "links": [],
+ "modified": "2026-12-13 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Epower ERP",
+ "name": "Epower ERP",
+ "number_cards": [],
+ "owner": "Administrator",
+ "parent_page": "",
+ "public": 1,
+ "quick_lists": [],
+ "roles": [],
+ "sequence_id": 1.0,
+ "shortcuts": [
+  {
+   "color": "Blue",
+   "doc_view": "List",
+   "label": "销售订单（SO）",
+   "link_to": "Sales Order",
+   "type": "DocType"
+  },
+  {
+   "color": "Orange",
+   "doc_view": "List",
+   "label": "销售订单行追踪",
+   "link_to": "SO Line Tracker",
+   "type": "DocType"
+  },
+  {
+   "color": "Green",
+   "label": "SO 行追踪总览报表",
+   "link_to": "SO Line Tracking Overview",
+   "type": "Report"
+  }
+ ],
+ "title": "离散制造协同"
+}

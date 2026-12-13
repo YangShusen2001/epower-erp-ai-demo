@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE="${1:-unit}"
+SITE_NAME="${ERPNEXT_SITE_NAME:-erp.localhost}"
+
+run_unit() {
+  echo "==> Running local Python 3.12 unit tests (zero-container)..."
+  pytest -v
+  echo "==> Running mypy typecheck..."
+  mypy apps/epower_erp/epower_erp tests/unit
+  echo "==> Running ruff lint..."
+  ruff check apps/epower_erp tests
+}
+
+run_container() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker is not installed or not in PATH." >&2
+    exit 1
+  fi
+  echo "==> Running Frappe container bench run-tests for epower_erp on site '${SITE_NAME}'..."
+  docker compose exec -T backend bench --site "${SITE_NAME}" run-tests --app epower_erp
+}
+
+case "${MODE}" in
+  unit)
+    run_unit
+    ;;
+  container)
+    run_container
+    ;;
+  all)
+    run_unit
+    run_container
+    ;;
+  *)
+    echo "Usage: $0 [unit|container|all]" >&2
+    exit 2
+    ;;
+esac

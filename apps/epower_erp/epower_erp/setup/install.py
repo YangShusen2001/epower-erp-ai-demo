@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import os
+
+import frappe
+from frappe.permissions import add_permission, update_permission_property
+
+from epower_erp.rules.rbac import (
+    BUSINESS_ROLES,
+    ITEM_PRICE_SENSITIVE_FIELDS,
+    PURCHASE_ORDER_ITEM_SENSITIVE_FIELDS,
+    PURCHASE_ORDER_SENSITIVE_FIELDS,
+    PURCHASING_ROLES,
+)
+
+COMMON_READ_DOCTYPES: tuple[str, ...] = (
+    "Sales Order",
+    "Customer",
+    "Item",
+    "UOM",
+    "Company",
+    "Warehouse",
+)
+
+SALES_MASTER_READ_DOCTYPES: tuple[str, ...] = (
+    "Currency",
+    "Price List",
+    "Customer Group",
+    "Territory",
+)
+
+PURCHASING_MASTER_READ_DOCTYPES: tuple[str, ...] = (
+    "Supplier",
+    "Currency",
+    "Price List",
+)
+
+SALES_ORDER_PERMS: dict[str, int] = {
+    "read": 1,
+    "write": 1,
+    "create": 1,
+    "submit": 1,
+    "cancel": 1,
+    "amend": 1,
+    "print": 1,
+    "report": 1,
+}
+
+
+def _ensure_roles() -> None:
+    for role_name in BUSINESS_ROLES:
+        if not frappe.db.exists("Role", role_name):
+            role = frappe.get_doc(
+                {
+                    "doctype": "Role",
+                    "role_name": role_name,
+                    "desk_access": 1,
+                }
+            )
+            role.insert(ignore_permissions=True)
+
+
+def _grant_docperm(
+    doctype: str,
+    role: str,
+    permlevel: int = 0,
+    **flags: int,
+) -> None:
+    add_permission(doctype, role, permlevel=permlevel)
+    for ptype, value in flags.items():
+        update_permission_property(doctype, role, permlevel, ptype, value)
+
+
+def _ensure_role_permissions() -> None:
+    # 1. All 9 roles can view SO Line Tracker and read shared reference master data
+    for role in BUSINESS_ROLES:
+        _grant_docperm("SO Line Tracker", role, permlevel=0, read=1, report=1, print=1)
+        for dt in COMMON_READ_DOCTYPES:
+            _grant_docperm(dt, role, permlevel=0, read=1)
+
+    # 2. 销售跟单 owns Sales Order creation & submission
+    _grant_docperm("Sales Order", "销售跟单", permlevel=0, **SALES_ORDER_PERMS)
+    for dt in SALES_MASTER_READ_DOCTYPES:
+        _grant_docperm(dt, "销售跟单", permlevel=0, read=1)
+
+    # 3. Only 开发采购 & 执行采购 receive Item Price and Purchase Order permissions (levels 0 & 1)
+    for role in PURCHASING_ROLES:
+        for dt in PURCHASING_MASTER_READ_DOCTYPES:
+            _grant_docperm(dt, role, permlevel=0, read=1)
+        _grant_docperm("Item Price", role, permlevel=0, read=1, write=1, create=1)
+        _grant_docperm("Item Price", role, permlevel=1, read=1, write=1)
+
+    _grant_docperm("Purchase Order", "开发采购", permlevel=0, read=1, print=1, report=1)
+    _grant_docperm("Purchase Order", "开发采购", permlevel=1, read=1)
+    _grant_docperm(
+        "Purchase Order",
+        "执行采购",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        submit=1,
+        cancel=1,
+        print=1,
+        report=1,
+    )
+    _grant_docperm("Purchase Order", "执行采购", permlevel=1, read=1, write=1)
+
+    # 3b. Ensure System Manager retains permlevel=1 visibility on Item Price & Purchase Order
+    _grant_docperm("Item Price", "System Manager", permlevel=1, read=1, write=1)
+    _grant_docperm("Purchase Order", "System Manager", permlevel=1, read=1, write=1)
+
+    # 4. Defense-in-depth: strip any Custom DocPerm on PO / Item Price for non-purchasing roles
+    non_purchasing_roles = [r for r in BUSINESS_ROLES if r not in PURCHASING_ROLES]
+    if non_purchasing_roles:
+        frappe.db.delete(
+            "Custom DocPerm",
+            {
+                "parent": ["in", ["Purchase Order", "Item Price"]],
+                "role": ["in", non_purchasing_roles],
+            },
+        )
+
+
+def _ensure_field_permlevel(doctype: str, fieldname: str, permlevel: int = 1) -> None:
+    meta = frappe.get_meta(doctype)
+    if not meta.has_field(fieldname):
+        return
+    frappe.make_property_setter(
+        {
+            "doctype": doctype,
+            "fieldname": fieldname,
+            "property": "permlevel",
+            "value": str(permlevel),
+            "property_type": "Int",
+        },
+        ignore_validate=True,
+    )
+
+
+def _ensure_sensitive_field_permlevels() -> None:
+    for fieldname in PURCHASE_ORDER_SENSITIVE_FIELDS:
+        _ensure_field_permlevel("Purchase Order", fieldname, permlevel=1)
+    for fieldname in PURCHASE_ORDER_ITEM_SENSITIVE_FIELDS:
+        _ensure_field_permlevel("Purchase Order Item", fieldname, permlevel=1)
+    for fieldname in ITEM_PRICE_SENSITIVE_FIELDS:
+        _ensure_field_permlevel("Item Price", fieldname, permlevel=1)
+
+
+def _ensure_chinese_locale() -> None:
+    target_lang = os.environ.get("ERPNEXT_DEFAULT_LANG", "zh") or "zh"
+    if frappe.db.exists("DocType", "System Settings"):
+        system_settings = frappe.get_single("System Settings")
+        dirty = False
+        if system_settings.get("language") != target_lang:
+            system_settings.language = target_lang
+            dirty = True
+        if not system_settings.get("time_zone"):
+            system_settings.time_zone = "Asia/Shanghai"
+            dirty = True
+        if dirty:
+            system_settings.save(ignore_permissions=True)
+
+    if frappe.db.exists("User", "Administrator"):
+        admin_lang = frappe.db.get_value("User", "Administrator", "language")
+        if admin_lang != target_lang:
+            frappe.db.set_value("User", "Administrator", "language", target_lang)
+
+
+def ensure_base_setup(commit: bool = False) -> None:
+    """Idempotently configure the 9 business roles, RBAC isolation, and Chinese locale."""
+    _ensure_roles()
+    _ensure_role_permissions()
+    _ensure_sensitive_field_permlevels()
+    _ensure_chinese_locale()
+    frappe.clear_cache()
+    if commit:
+        frappe.db.commit()
+
+
+def after_install() -> None:
+    """Run base RBAC and Chinese locale setup right after app installation."""
+    ensure_base_setup(commit=False)
+
+
+def after_migrate() -> None:
+    """Re-apply idempotent RBAC rules and field permlevels after bench migrate."""
+    ensure_base_setup(commit=False)

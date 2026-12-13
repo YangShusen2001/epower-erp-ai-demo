@@ -1,0 +1,333 @@
+{
+ "actions": [],
+ "autoname": "format:SOLT-{sales_order}-{so_item_idx}",
+ "creation": "2026-12-13 10:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "sales_order",
+  "sales_order_item",
+  "so_item_idx",
+  "customer",
+  "column_break_line_info",
+  "item_code",
+  "item_name",
+  "qty",
+  "uom",
+  "delivery_date",
+  "section_stage",
+  "current_stage",
+  "blocking_reason",
+  "column_break_stage",
+  "current_owner_roles",
+  "stage_entered_at",
+  "section_parallel_rd",
+  "spec_confirm_status",
+  "spec_confirmed_by",
+  "spec_confirmed_at",
+  "spec_confirm_remark",
+  "column_break_parallel_rd",
+  "sample_confirm_status",
+  "sample_confirmed_by",
+  "sample_confirmed_at",
+  "sample_confirm_remark",
+  "section_material_release",
+  "material_release_status",
+  "material_released_by",
+  "material_released_at",
+  "material_release_reject_reason",
+  "section_linked_docs",
+  "active_bom",
+  "bom_review_status",
+  "column_break_linked_docs",
+  "material_request",
+  "pricing_status",
+  "linked_purchase_orders",
+  "section_history",
+  "history"
+ ],
+ "fields": [
+  {
+   "fieldname": "sales_order",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "销售订单（SO）",
+   "options": "Sales Order",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "sales_order_item",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "销售订单行ID",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "so_item_idx",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "行号",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "客户",
+   "options": "Customer",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_line_info",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "成品编码",
+   "options": "Item",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "item_name",
+   "fieldtype": "Data",
+   "label": "成品名称",
+   "read_only": 1
+  },
+  {
+   "fieldname": "qty",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "订单数量",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "uom",
+   "fieldtype": "Link",
+   "label": "单位",
+   "options": "UOM",
+   "read_only": 1
+  },
+  {
+   "fieldname": "delivery_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "交期",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "section_stage",
+   "fieldtype": "Section Break",
+   "label": "流转状态"
+  },
+  {
+   "default": "并行研发确认",
+   "fieldname": "current_stage",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "当前阶段",
+   "options": "并行研发确认\n待物料放行\n待BOM起草与审核\n待采购请购\n待单价录入\n待执行采购\n采购完成\n齐料完成\n已取消",
+   "reqd": 1
+  },
+  {
+   "fieldname": "blocking_reason",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "阻塞原因"
+  },
+  {
+   "fieldname": "column_break_stage",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "current_owner_roles",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "当前责任岗位"
+  },
+  {
+   "fieldname": "stage_entered_at",
+   "fieldtype": "Datetime",
+   "label": "进入当前阶段时间"
+  },
+  {
+   "fieldname": "section_parallel_rd",
+   "fieldtype": "Section Break",
+   "label": "并行研发确认"
+  },
+  {
+   "default": "待确认",
+   "fieldname": "spec_confirm_status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "符方状态",
+   "options": "待确认\n已通过\n已退回",
+   "reqd": 1
+  },
+  {
+   "fieldname": "spec_confirmed_by",
+   "fieldtype": "Link",
+   "label": "符方确认人",
+   "options": "User"
+  },
+  {
+   "fieldname": "spec_confirmed_at",
+   "fieldtype": "Datetime",
+   "label": "符方确认时间"
+  },
+  {
+   "fieldname": "spec_confirm_remark",
+   "fieldtype": "Small Text",
+   "label": "符方备注"
+  },
+  {
+   "fieldname": "column_break_parallel_rd",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "待确认",
+   "fieldname": "sample_confirm_status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "样板确认状态",
+   "options": "待确认\n已通过\n已退回",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sample_confirmed_by",
+   "fieldtype": "Link",
+   "label": "样板确认人",
+   "options": "User"
+  },
+  {
+   "fieldname": "sample_confirmed_at",
+   "fieldtype": "Datetime",
+   "label": "样板确认时间"
+  },
+  {
+   "fieldname": "sample_confirm_remark",
+   "fieldtype": "Small Text",
+   "label": "样板确认备注"
+  },
+  {
+   "fieldname": "section_material_release",
+   "fieldtype": "Section Break",
+   "label": "物料放行"
+  },
+  {
+   "default": "未开始",
+   "fieldname": "material_release_status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "物料放行状态",
+   "options": "未开始\n待放行\n已放行\n已退回",
+   "reqd": 1
+  },
+  {
+   "fieldname": "material_released_by",
+   "fieldtype": "Link",
+   "label": "物料放行人",
+   "options": "User"
+  },
+  {
+   "fieldname": "material_released_at",
+   "fieldtype": "Datetime",
+   "label": "物料放行时间"
+  },
+  {
+   "fieldname": "material_release_reject_reason",
+   "fieldtype": "Small Text",
+   "label": "物料放行退回原因"
+  },
+  {
+   "fieldname": "section_linked_docs",
+   "fieldtype": "Section Break",
+   "label": "关联单据"
+  },
+  {
+   "fieldname": "active_bom",
+   "fieldtype": "Link",
+   "label": "当前有效BOM",
+   "options": "BOM"
+  },
+  {
+   "default": "未开始",
+   "fieldname": "bom_review_status",
+   "fieldtype": "Select",
+   "label": "BOM审核状态",
+   "options": "未开始\n草稿\n待审核\n已通过\n已驳回"
+  },
+  {
+   "fieldname": "column_break_linked_docs",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "material_request",
+   "fieldtype": "Link",
+   "label": "采购请购单（PR）",
+   "options": "Material Request"
+  },
+  {
+   "default": "未开始",
+   "fieldname": "pricing_status",
+   "fieldtype": "Select",
+   "label": "单价录入状态",
+   "options": "未开始\n待录入\n已齐备"
+  },
+  {
+   "fieldname": "linked_purchase_orders",
+   "fieldtype": "Small Text",
+   "label": "关联采购订单（PO）"
+  },
+  {
+   "fieldname": "section_history",
+   "fieldtype": "Section Break",
+   "label": "流转历史"
+  },
+  {
+   "fieldname": "history",
+   "fieldtype": "Table",
+   "label": "流转历史明细",
+   "options": "SO Line Tracker History"
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-13 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Epower ERP",
+ "name": "SO Line Tracker",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
