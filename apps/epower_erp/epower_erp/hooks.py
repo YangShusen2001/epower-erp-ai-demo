@@ -40,6 +40,18 @@ doc_events = {
         "before_submit": "epower_erp.controllers.procurement.on_purchase_order_before_submit",
         "on_submit": "epower_erp.controllers.procurement.on_purchase_order_submit",
     },
+    "SO Line Tracker": {
+        "after_insert": "epower_erp.controllers.reminders.on_tracker_after_insert",
+        "on_update": "epower_erp.controllers.reminders.on_tracker_on_update",
+    },
+}
+
+scheduler_events = {
+    "cron": {
+        "* * * * *": [
+            "epower_erp.controllers.reminders.run_scheduled_reminder_scan",
+        ],
+    },
 }
 
 permission_query_conditions = {

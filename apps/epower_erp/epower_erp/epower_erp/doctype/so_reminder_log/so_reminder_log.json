@@ -1,0 +1,155 @@
+{
+ "actions": [],
+ "autoname": "format:SORL-{YYYY}-{#####}",
+ "creation": "2026-12-13 20:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "timer",
+  "so_line_tracker",
+  "sales_order",
+  "node_label",
+  "owner_role",
+  "column_break_delivery",
+  "log_type",
+  "channel",
+  "target",
+  "delivery_status",
+  "sent_at",
+  "retry_count",
+  "dedup_key",
+  "section_detail",
+  "summary",
+  "error_message"
+ ],
+ "fields": [
+  {
+   "fieldname": "timer",
+   "fieldtype": "Link",
+   "label": "关联计时器",
+   "options": "SO Reminder Timer"
+  },
+  {
+   "fieldname": "so_line_tracker",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "关联销售订单行追踪",
+   "options": "SO Line Tracker",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sales_order",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "销售订单（SO）",
+   "options": "Sales Order"
+  },
+  {
+   "fieldname": "node_label",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "待办节点"
+  },
+  {
+   "fieldname": "owner_role",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "责任岗位"
+  },
+  {
+   "fieldname": "column_break_delivery",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "常规催办",
+   "fieldname": "log_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "通知类型",
+   "options": "常规催办\n超时升级",
+   "reqd": 1
+  },
+  {
+   "default": "Internal",
+   "fieldname": "channel",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "投递通道",
+   "options": "SMTP\nWeCom\nInternal",
+   "reqd": 1
+  },
+  {
+   "fieldname": "target",
+   "fieldtype": "Small Text",
+   "label": "收件目标"
+  },
+  {
+   "default": "已发送",
+   "fieldname": "delivery_status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "投递状态",
+   "options": "已发送\n内部归档（总开关关闭）\n静音跳过\n发送失败\n跳过（无收件人）",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sent_at",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "记录时间",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "retry_count",
+   "fieldtype": "Int",
+   "label": "重试次数"
+  },
+  {
+   "fieldname": "dedup_key",
+   "fieldtype": "Data",
+   "label": "防重投递键"
+  },
+  {
+   "fieldname": "section_detail",
+   "fieldtype": "Section Break",
+   "label": "投递摘要与异常"
+  },
+  {
+   "fieldname": "summary",
+   "fieldtype": "Small Text",
+   "label": "内容摘要"
+  },
+  {
+   "fieldname": "error_message",
+   "fieldtype": "Small Text",
+   "label": "错误信息"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-13 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Epower ERP",
+ "name": "SO Reminder Log",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

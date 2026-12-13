@@ -1,0 +1,184 @@
+{
+ "actions": [],
+ "autoname": "format:SORT-{sales_order}-{so_item_idx}-{#####}",
+ "creation": "2026-12-13 20:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "so_line_tracker",
+  "sales_order",
+  "sales_order_item",
+  "so_item_idx",
+  "item_code",
+  "column_break_node",
+  "node_key",
+  "node_label",
+  "owner_role",
+  "reset_token",
+  "section_timing",
+  "entered_at",
+  "next_remind_at",
+  "last_reminded_at",
+  "remind_count",
+  "column_break_state",
+  "is_escalated",
+  "escalated_at",
+  "is_active",
+  "closed_at",
+  "close_reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "so_line_tracker",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "关联销售订单行追踪",
+   "options": "SO Line Tracker",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sales_order",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "销售订单（SO）",
+   "options": "Sales Order",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sales_order_item",
+   "fieldtype": "Data",
+   "label": "销售订单行ID",
+   "reqd": 1
+  },
+  {
+   "fieldname": "so_item_idx",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "行号",
+   "reqd": 1
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "label": "成品编码",
+   "options": "Item"
+  },
+  {
+   "fieldname": "column_break_node",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "node_key",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "节点标识",
+   "reqd": 1
+  },
+  {
+   "fieldname": "node_label",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "待办节点",
+   "reqd": 1
+  },
+  {
+   "fieldname": "owner_role",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "责任岗位",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reset_token",
+   "fieldtype": "Data",
+   "label": "重置令牌"
+  },
+  {
+   "fieldname": "section_timing",
+   "fieldtype": "Section Break",
+   "label": "计时与升级状态"
+  },
+  {
+   "fieldname": "entered_at",
+   "fieldtype": "Datetime",
+   "label": "节点进入时间",
+   "reqd": 1
+  },
+  {
+   "fieldname": "next_remind_at",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "下次应催时间",
+   "reqd": 1
+  },
+  {
+   "fieldname": "last_reminded_at",
+   "fieldtype": "Datetime",
+   "label": "最近催办时间"
+  },
+  {
+   "default": "0",
+   "fieldname": "remind_count",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "已催次数"
+  },
+  {
+   "fieldname": "column_break_state",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_escalated",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "已超时升级"
+  },
+  {
+   "fieldname": "escalated_at",
+   "fieldtype": "Datetime",
+   "label": "升级触发时间"
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "是否活跃"
+  },
+  {
+   "fieldname": "closed_at",
+   "fieldtype": "Datetime",
+   "label": "关闭时间"
+  },
+  {
+   "fieldname": "close_reason",
+   "fieldtype": "Data",
+   "label": "关闭原因"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-13 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Epower ERP",
+ "name": "SO Reminder Timer",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

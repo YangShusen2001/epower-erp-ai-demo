@@ -82,6 +82,62 @@ function openBomDiffModal(bomName) {
 	});
 }
 
+function openReminderStatusModal(trackerName) {
+	frappe.call({
+		method: "epower_erp.api.reminders.get_reminder_status_for_tracker",
+		freeze: true,
+		args: { tracker_name: trackerName },
+		callback(r) {
+			const data = r.message || {};
+			const esc = frappe.utils.escape_html;
+			const timerRows = (data.timers || [])
+				.map(
+					(t) => `
+					<tr>
+						<td>${cint(t.is_active) ? '<span class="indicator-pill blue">活跃</span>' : '<span class="indicator-pill gray">已关闭</span>'}</td>
+						<td>${esc(t.node_label || "")}</td>
+						<td>${esc(t.owner_role || "")}</td>
+						<td>${esc(t.entered_at || "")}</td>
+						<td>${esc(t.next_remind_at || "")}</td>
+						<td>${t.remind_count || 0}</td>
+						<td>${cint(t.is_escalated) ? '<span class="indicator-pill orange">已升级</span>' : "否"}</td>
+					</tr>
+				`
+				)
+				.join("");
+			const logRows = (data.logs || [])
+				.map(
+					(l) => `
+					<tr>
+						<td>${esc(l.sent_at || "")}</td>
+						<td>${esc(l.log_type || "")}</td>
+						<td>${esc(l.channel || "")}</td>
+						<td>${esc(l.delivery_status || "")}</td>
+						<td>${esc(l.node_label || "")}</td>
+						<td>${esc(l.summary || l.error_message || "")}</td>
+					</tr>
+				`
+				)
+				.join("");
+			const html = `
+				<div class="mb-3">
+					<div class="font-weight-bold mb-1">单单独立催办计时器</div>
+					<table class="table table-bordered table-sm mb-3">
+						<thead><tr><th>状态</th><th>待办节点</th><th>责任岗位</th><th>进入时间</th><th>下次催办</th><th>已催次数</th><th>超时升级</th></tr></thead>
+						<tbody>${timerRows || '<tr><td colspan="7" class="text-center text-muted">暂无计时器记录</td></tr>'}</tbody>
+					</table>
+					<div class="font-weight-bold mb-1">催办与升级投递记录</div>
+					<table class="table table-bordered table-sm mb-0">
+						<thead><tr><th>时间</th><th>类型</th><th>通道</th><th>状态</th><th>节点</th><th>摘要</th></tr></thead>
+						<tbody>${logRows || '<tr><td colspan="6" class="text-center text-muted">暂无催办投递记录</td></tr>'}</tbody>
+					</table>
+				</div>
+			`;
+			frappe.msgprint({ title: __("单单独立催办与升级记录"), message: html, wide: true });
+		},
+	});
+}
+
 function renderParallelStatusBoard(frm) {
 	const esc = frappe.utils.escape_html;
 	frm.$wrapper.find(".epower-parallel-board").remove();
@@ -135,6 +191,9 @@ frappe.ui.form.on("SO Line Tracker", {
 			frappe.set_route("query-report", "SO Line Tracking Overview", {
 				sales_order: frm.doc.sales_order || "",
 			});
+		});
+		frm.add_custom_button(__("查看催办记录"), () => {
+			openReminderStatusModal(frm.doc.name);
 		});
 
 		const isAdmin = frappe.user.has_role("System Manager") || frappe.session.user === "Administrator";

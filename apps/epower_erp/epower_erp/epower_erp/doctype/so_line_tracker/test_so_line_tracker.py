@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timedelta
 from typing import Any
 
 import frappe
@@ -27,14 +28,31 @@ from epower_erp.api.rd_workflow import (
     submit_spec_confirmation,
     upload_tracker_attachment,
 )
+from epower_erp.api.reminders import (
+    get_reminder_status_for_tracker,
+    list_reminder_logs,
+    trigger_reminder_scan_now,
+)
 from epower_erp.api.tracker import get_so_line_tracker_detail, list_so_line_trackers
+from epower_erp.controllers.reminders import scan_and_dispatch_due_reminders
 from epower_erp.epower_erp.report.so_line_tracking_overview.so_line_tracking_overview import (
     execute as execute_tracking_report,
 )
+from epower_erp.notifications import InMemoryRecorderChannel
 from epower_erp.rules.bom_review import BOM_APPROVED, BOM_DRAFT, BOM_REJECTED
 from epower_erp.rules.procurement import PRICING_PENDING, PRICING_READY
 from epower_erp.rules.rbac import BUSINESS_ROLES, PURCHASING_ROLES, SENSITIVE_PAYLOAD_KEYS
 from epower_erp.rules.rd_workflow import RELEASE_APPROVED, RELEASE_RETURNED
+from epower_erp.rules.reminders import (
+    CHANNEL_INTERNAL,
+    CHANNEL_SMTP,
+    CHANNEL_WECOM,
+    LOG_TYPE_ESCALATION,
+    LOG_TYPE_REMINDER,
+    STATUS_ARCHIVED,
+    STATUS_SENT,
+    STATUS_SILENCED,
+)
 from epower_erp.rules.so_tracking import (
     CONFIRM_APPROVED,
     CONFIRM_PENDING,
@@ -1130,6 +1148,27 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         self.assertGreaterEqual(bin_qty_a, 30.0)
 
         req_date = add_days(nowdate(), 14)
+        if not frappe.db.exists(
+            "Item Price",
+            {
+                "item_code": item_a,
+                "price_list": self.buying_price_list,
+                "buying": 1,
+                "supplier": self.supplier,
+            },
+        ):
+            frappe.get_doc(
+                {
+                    "doctype": "Item Price",
+                    "item_code": item_a,
+                    "price_list": self.buying_price_list,
+                    "buying": 1,
+                    "supplier": self.supplier,
+                    "currency": "CNY",
+                    "price_list_rate": 10.0,
+                }
+            ).insert(ignore_permissions=True)
+
         # Create two open submitted POs for item_a: one on-time (+15), one late (+50 after req_date)
         on_time_po = frappe.get_doc(
             {
@@ -1490,3 +1529,407 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
             proc_detail = get_procurement_detail(t1)
             self.assertAlmostEqual(float(proc_detail["items"][0]["confirmed_rate"]), 47.35)
             self.assertGreater(float(proc_detail["purchase_orders"][0]["grand_total"]), 0.0)
+
+    def _configure_reminder_settings(
+        self,
+        *,
+        outbound_enabled: int,
+        interval_minutes: int = 30,
+        escalation_minutes: int = 240,
+        work_hours_enabled: int = 1,
+        work_start: str = "09:00",
+        work_end: str = "18:30",
+        max_retries: int = 2,
+    ) -> None:
+        frappe.set_user("Administrator")
+        settings = frappe.get_single("SO Reminder Settings")
+        settings.outbound_enabled = outbound_enabled
+        settings.remind_interval_minutes = interval_minutes
+        settings.escalation_threshold_minutes = escalation_minutes
+        settings.work_hours_enabled = work_hours_enabled
+        settings.work_start_time = work_start
+        settings.work_end_time = work_end
+        settings.max_retries = max_retries
+        settings.smtp_enabled = 1
+        settings.wecom_enabled = 1
+        settings.escalation_emails = "director@epower.local"
+        settings.escalation_wecom_webhook = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=esc"
+        for row in settings.role_routes or []:
+            row.enabled = 1
+            row.smtp_emails = f"{row.role}@epower.local"
+            row.wecom_webhook = (
+                f"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={row.role}"
+            )
+        settings.save(ignore_permissions=True)
+
+    def _deactivate_all_active_timers(self) -> None:
+        frappe.db.sql(
+            "UPDATE `tabSO Reminder Timer` SET is_active = 0 WHERE is_active = 1"
+        )
+
+    def _anchor_active_timers(
+        self,
+        tracker_name: str,
+        *,
+        entered_at: datetime,
+        interval_minutes: int = 30,
+    ) -> list[str]:
+        names = frappe.get_all(
+            "SO Reminder Timer",
+            filters={"so_line_tracker": tracker_name, "is_active": 1},
+            pluck="name",
+        )
+        for name in names:
+            frappe.db.set_value(
+                "SO Reminder Timer",
+                name,
+                {
+                    "entered_at": entered_at,
+                    "next_remind_at": entered_at + timedelta(minutes=interval_minutes),
+                    "remind_count": 0,
+                    "is_escalated": 0,
+                    "escalated_at": None,
+                },
+            )
+        return [str(n) for n in names]
+
+    def test_independent_so_line_timers_staggered_firing_and_transition_reset(self) -> None:
+        self._deactivate_all_active_timers()
+        self._configure_reminder_settings(
+            outbound_enabled=1,
+            interval_minutes=30,
+            work_hours_enabled=0,
+        )
+        t0 = datetime(2026, 12, 13, 10, 0, 0)
+        t_so2 = t0 + timedelta(minutes=15)
+
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so1 = self._create_and_submit_two_line_so()
+        so2 = self._create_and_submit_two_line_so()
+        t1_so1 = list_so_line_trackers(sales_order=so1.name)[0]["name"]
+        t1_so2 = list_so_line_trackers(sales_order=so2.name)[0]["name"]
+        # Close line-2 timers of both SOs so assertions focus cleanly on line-1 staggered timers
+        for other_t in (
+            list_so_line_trackers(sales_order=so1.name)[1]["name"],
+            list_so_line_trackers(sales_order=so2.name)[1]["name"],
+        ):
+            for timer_name in frappe.get_all(
+                "SO Reminder Timer", filters={"so_line_tracker": other_t}, pluck="name"
+            ):
+                frappe.db.set_value("SO Reminder Timer", timer_name, "is_active", 0)
+
+        self._anchor_active_timers(t1_so1, entered_at=t0, interval_minutes=30)
+        self._anchor_active_timers(t1_so2, entered_at=t_so2, interval_minutes=30)
+
+        smtp_rec = InMemoryRecorderChannel(channel_name=CHANNEL_SMTP)
+        wecom_rec = InMemoryRecorderChannel(channel_name=CHANNEL_WECOM)
+        channels = {CHANNEL_SMTP: smtp_rec, CHANNEL_WECOM: wecom_rec}
+
+        # At t0 + 30 min: ONLY SO-1 fires (符方 + 样板确认 = 2 independent records), zero SO-2
+        frappe.set_user("Administrator")
+        res1 = scan_and_dispatch_due_reminders(
+            now=t0 + timedelta(minutes=30), channels=channels
+        )
+        self.assertEqual(res1["reminded"], 2)
+        self.assertTrue(all(r.message.sales_order == so1.name for r in smtp_rec.sent_records))
+        self.assertTrue(all(r.message.sales_order == so1.name for r in wecom_rec.sent_records))
+
+        # At t0 + 45 min: ONLY SO-2 fires independently (never merged with SO-1)
+        res2 = scan_and_dispatch_due_reminders(
+            now=t0 + timedelta(minutes=45), channels=channels
+        )
+        self.assertEqual(res2["reminded"], 2)
+        so2_smtp = [r for r in smtp_rec.sent_records if r.message.sales_order == so2.name]
+        self.assertEqual(len(so2_smtp), 2)
+
+        # Complete 符方 on SO-1 line 1 -> 符方 timer closes, 样板确认 timer stays active
+        frappe.set_user(TEST_USERS["研发工程"])
+        submit_spec_confirmation(t1_so1, remark="符方完成")
+        active_after_spec = frappe.get_all(
+            "SO Reminder Timer",
+            filters={"so_line_tracker": t1_so1, "is_active": 1},
+            fields=["name", "node_key"],
+        )
+        self.assertEqual([r["node_key"] for r in active_after_spec], ["sample_confirm"])
+
+        # Complete 样板确认 -> enters 待物料放行; test secondary stale check on a stale active timer
+        frappe.set_user(TEST_USERS["研发项目"])
+        submit_sample_confirmation(t1_so1, remark="样板完成")
+        stale_dummy = frappe.get_doc(
+            {
+                "doctype": "SO Reminder Timer",
+                "so_line_tracker": t1_so1,
+                "sales_order": so1.name,
+                "sales_order_item": frappe.db.get_value(
+                    "SO Line Tracker", t1_so1, "sales_order_item"
+                ),
+                "so_item_idx": 1,
+                "item_code": self.fg_item_1,
+                "node_key": "spec_confirm",
+                "node_label": "符方确认",
+                "owner_role": "研发工程",
+                "reset_token": "stale-token",
+                "entered_at": t0,
+                "next_remind_at": t0 + timedelta(minutes=30),
+                "is_active": 1,
+            }
+        )
+        stale_dummy.insert(ignore_permissions=True)
+
+        smtp_count_before = len(smtp_rec.sent_records)
+        frappe.set_user("Administrator")
+        stale_res = scan_and_dispatch_due_reminders(
+            now=t0 + timedelta(minutes=50), channels=channels
+        )
+        self.assertGreaterEqual(stale_res["closed_stale"], 1)
+        self.assertEqual(len(smtp_rec.sent_records), smtp_count_before)
+        self.assertEqual(
+            int(frappe.db.get_value("SO Reminder Timer", stale_dummy.name, "is_active")), 0
+        )
+
+        # Return to R&D resets timers back to 样板确认
+        frappe.set_user(TEST_USERS["工程文员"])
+        return_material_release(t1_so1, reason="补拍照片", target="sample")
+        active_after_return = frappe.get_all(
+            "SO Reminder Timer",
+            filters={"so_line_tracker": t1_so1, "is_active": 1},
+            pluck="node_key",
+        )
+        self.assertEqual(active_after_return, ["sample_confirm"])
+
+    def test_reminder_master_switch_work_hours_silence_and_240min_escalation(self) -> None:
+        self._deactivate_all_active_timers()
+        # 1. Default global kill switch OFF -> archives internally, zero external dispatch
+        self._configure_reminder_settings(
+            outbound_enabled=0,
+            interval_minutes=30,
+            escalation_minutes=240,
+            work_hours_enabled=1,
+            work_start="09:00",
+            work_end="18:30",
+        )
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so = self._create_and_submit_two_line_so()
+        t1 = list_so_line_trackers(sales_order=so.name)[0]["name"]
+        t2 = list_so_line_trackers(sales_order=so.name)[1]["name"]
+        for timer_name in frappe.get_all(
+            "SO Reminder Timer", filters={"so_line_tracker": t2}, pluck="name"
+        ):
+            frappe.db.set_value("SO Reminder Timer", timer_name, "is_active", 0)
+
+        # Advance t1 to 待BOM起草与审核 -> BOM_V1 submitted for 研发主管 review
+        frappe.set_user(TEST_USERS["研发工程"])
+        submit_spec_confirmation(t1, remark="ok")
+        frappe.set_user(TEST_USERS["研发项目"])
+        submit_sample_confirmation(t1, remark="ok")
+        frappe.set_user(TEST_USERS["工程文员"])
+        approve_material_release(t1, note="ok")
+        frappe.set_user(TEST_USERS["结构工程师"])
+        bom_v1 = str(
+            create_bom_draft_for_tracker(t1, items=[{"item_code": self.rm_steel, "qty": 2.0}])[
+                "bom_name"
+            ]
+        )
+        # Creating draft BOM must keep bom_draft timer active (not mark close_stale)
+        draft_timers = frappe.get_all(
+            "SO Reminder Timer",
+            filters={"so_line_tracker": t1, "is_active": 1},
+            pluck="node_key",
+        )
+        self.assertEqual(draft_timers, ["bom_draft"])
+        submit_bom_for_review(bom_v1, revision_note="初版")
+
+        entered = datetime(2026, 12, 13, 10, 0, 0)
+        self._anchor_active_timers(t1, entered_at=entered, interval_minutes=30)
+
+        smtp_rec = InMemoryRecorderChannel(channel_name=CHANNEL_SMTP)
+        wecom_rec = InMemoryRecorderChannel(channel_name=CHANNEL_WECOM)
+        channels = {CHANNEL_SMTP: smtp_rec, CHANNEL_WECOM: wecom_rec}
+
+        frappe.set_user("Administrator")
+        off_res = scan_and_dispatch_due_reminders(
+            now=entered + timedelta(minutes=30), channels=channels
+        )
+        self.assertEqual(off_res["reminded"], 1)
+        self.assertEqual(len(smtp_rec.sent_records), 0)
+        self.assertEqual(len(wecom_rec.sent_records), 0)
+        archived_logs = frappe.get_all(
+            "SO Reminder Log",
+            filters={"so_line_tracker": t1, "delivery_status": STATUS_ARCHIVED},
+            fields=["channel", "log_type"],
+        )
+        self.assertEqual(len(archived_logs), 1)
+        self.assertEqual(archived_logs[0]["channel"], CHANNEL_INTERNAL)
+
+        # 2. Enable outbound + work-hours silence: 19:00 due timer defers to next day 09:00
+        self._configure_reminder_settings(
+            outbound_enabled=1,
+            interval_minutes=30,
+            escalation_minutes=240,
+            work_hours_enabled=1,
+            work_start="09:00",
+            work_end="18:30",
+        )
+        active_timer = frappe.db.get_value(
+            "SO Reminder Timer", {"so_line_tracker": t1, "is_active": 1}, "name"
+        )
+        frappe.db.set_value(
+            "SO Reminder Timer", active_timer, "next_remind_at", datetime(2026, 12, 13, 19, 0, 0)
+        )
+        sil_res = scan_and_dispatch_due_reminders(
+            now=datetime(2026, 12, 13, 19, 0, 0), channels=channels
+        )
+        self.assertEqual(sil_res["silenced"], 1)
+        self.assertEqual(len(smtp_rec.sent_records), 0)
+        self.assertEqual(
+            frappe.db.get_value("SO Reminder Timer", active_timer, "next_remind_at"),
+            datetime(2026, 12, 14, 9, 0, 0),
+        )
+        # Re-scanning overnight (even when >= 240m elapsed) must NOT log duplicate silence rows
+        sil_repeat = scan_and_dispatch_due_reminders(
+            now=datetime(2026, 12, 13, 19, 1, 0), channels=channels
+        )
+        self.assertEqual(sil_repeat["silenced"], 0)
+        self.assertEqual(
+            frappe.db.count(
+                "SO Reminder Log", {"so_line_tracker": t1, "delivery_status": STATUS_SILENCED}
+            ),
+            1,
+        )
+
+        # 3. 240-min escalation with work_hours_enabled=0 fires once & keeps approval unchanged
+        self._configure_reminder_settings(
+            outbound_enabled=1,
+            interval_minutes=30,
+            escalation_minutes=240,
+            work_hours_enabled=0,
+        )
+        frappe.db.set_value(
+            "SO Reminder Timer", active_timer, "next_remind_at", datetime(2026, 12, 13, 14, 0, 0)
+        )
+        esc_res = scan_and_dispatch_due_reminders(
+            now=datetime(2026, 12, 13, 14, 0, 0), channels=channels
+        )
+        self.assertEqual(esc_res["escalated"], 1)
+        self.assertEqual(
+            int(frappe.db.get_value("SO Reminder Timer", active_timer, "is_escalated")), 1
+        )
+        self.assertTrue(
+            frappe.db.exists(
+                "SO Reminder Log", {"so_line_tracker": t1, "log_type": LOG_TYPE_ESCALATION}
+            )
+        )
+        self.assertEqual(
+            frappe.db.get_value("SO Line Tracker", t1, "bom_review_status"), "待审核"
+        )
+        esc_records = [r for r in smtp_rec.sent_records if r.message.is_escalation]
+        self.assertEqual(len(esc_records), 1)
+        self.assertEqual(esc_records[0].targets, ("director@epower.local",))
+
+        # 270 min does NOT fire escalation a second time
+        scan_and_dispatch_due_reminders(
+            now=datetime(2026, 12, 13, 14, 30, 0), channels=channels
+        )
+        self.assertEqual(
+            len([r for r in smtp_rec.sent_records if r.message.is_escalation]), 1
+        )
+
+        # Rejecting BOM resets timer (new un-escalated timer for 结构工程师)
+        frappe.set_user(TEST_USERS["研发主管"])
+        reject_bom(bom_v1, reject_reason="需补充螺母")
+        new_timer = frappe.db.get_value(
+            "SO Reminder Timer",
+            {"so_line_tracker": t1, "is_active": 1},
+            ["name", "owner_role", "is_escalated"],
+            as_dict=True,
+        )
+        self.assertEqual(new_timer["owner_role"], "结构工程师")
+        self.assertEqual(int(new_timer["is_escalated"]), 0)
+
+    def test_reminder_channels_retry_dedup_and_price_redaction(self) -> None:
+        self._deactivate_all_active_timers()
+        self._configure_reminder_settings(
+            outbound_enabled=1,
+            interval_minutes=30,
+            escalation_minutes=240,
+            work_hours_enabled=0,
+            max_retries=2,
+        )
+        frappe.set_user("Administrator")
+        rem_item = self._ensure_item("TEST-REM-MAT-01", "催办测试物料01")
+
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so = self._create_and_submit_two_line_so()
+        t1 = list_so_line_trackers(sales_order=so.name)[0]["name"]
+        t2 = list_so_line_trackers(sales_order=so.name)[1]["name"]
+        for timer_name in frappe.get_all(
+            "SO Reminder Timer", filters={"so_line_tracker": t2}, pluck="name"
+        ):
+            frappe.db.set_value("SO Reminder Timer", timer_name, "is_active", 0)
+
+        self._advance_tracker_to_approved_bom(t1, [{"item_code": rem_item, "qty": 1.0}])
+        frappe.set_user(TEST_USERS["计划员"])
+        generate_pr_for_tracker(t1)
+        frappe.set_user(TEST_USERS["开发采购"])
+        record_pr_item_pricing(
+            t1, [{"item_code": rem_item, "unit_price": 63.45, "supplier": self.supplier}]
+        )
+
+        entered = datetime(2026, 12, 13, 11, 0, 0)
+        self._anchor_active_timers(t1, entered_at=entered, interval_minutes=30)
+
+        # Simulate 1 transient failure on SMTP to test retry_count=1 logging + dedup
+        smtp_rec = InMemoryRecorderChannel(channel_name=CHANNEL_SMTP, fail_attempts=1)
+        wecom_rec = InMemoryRecorderChannel(channel_name=CHANNEL_WECOM)
+        channels = {CHANNEL_SMTP: smtp_rec, CHANNEL_WECOM: wecom_rec}
+
+        frappe.set_user("Administrator")
+        scan_and_dispatch_due_reminders(
+            now=entered + timedelta(minutes=30), channels=channels
+        )
+        self.assertEqual(len(smtp_rec.sent_records), 1)
+        self.assertEqual(len(wecom_rec.sent_records), 1)
+
+        # Verify retry_count logged and zero unit-price leakage anywhere in payloads or logs
+        smtp_log = frappe.get_all(
+            "SO Reminder Log",
+            filters={"so_line_tracker": t1, "channel": CHANNEL_SMTP},
+            fields=["delivery_status", "retry_count", "summary", "log_type"],
+        )
+        self.assertEqual(len(smtp_log), 1)
+        self.assertEqual(smtp_log[0]["delivery_status"], STATUS_SENT)
+        self.assertEqual(int(smtp_log[0]["retry_count"]), 1)
+        self.assertEqual(smtp_log[0]["log_type"], LOG_TYPE_REMINDER)
+        self.assertNotIn("63.45", str(smtp_rec.sent_records[0].rendered))
+        self.assertNotIn("63.45", str(wecom_rec.sent_records[0].rendered))
+        self.assertNotIn("63.45", str(smtp_log))
+
+        # Re-running scan with same timer remind_count=0 (simulate reset race) is deduplicated
+        active_timer = frappe.db.get_value(
+            "SO Reminder Timer", {"so_line_tracker": t1, "is_active": 1}, "name"
+        )
+        frappe.db.set_value(
+            "SO Reminder Timer",
+            active_timer,
+            {"remind_count": 0, "next_remind_at": entered + timedelta(minutes=30)},
+        )
+        scan_and_dispatch_due_reminders(
+            now=entered + timedelta(minutes=30), channels=channels
+        )
+        self.assertEqual(len(smtp_rec.sent_records), 1)
+        self.assertEqual(len(wecom_rec.sent_records), 1)
+
+        # API permissions: business roles read logs; non-admin blocked from manual trigger
+        frappe.set_user(TEST_USERS["销售跟单"])
+        status_payload = get_reminder_status_for_tracker(t1)
+        self.assertGreaterEqual(len(status_payload["timers"]), 1)
+        self.assertGreaterEqual(len(status_payload["logs"]), 2)
+        self.assertNotIn("63.45", str(status_payload))
+        logs_list = list_reminder_logs(sales_order=so.name, tracker_name=t1)
+        self.assertGreaterEqual(len(logs_list), 2)
+        with self.assertRaises(frappe.PermissionError):
+            trigger_reminder_scan_now()
+
+        frappe.set_user(TEST_USERS["System Manager"])
+        manual_res = trigger_reminder_scan_now()
+        self.assertIn("scanned", manual_res)

@@ -273,6 +273,22 @@ def _ensure_role_permissions() -> None:
         report=1,
     )
 
+    # 3e. Ticket 04: Reminder timers, logs & settings RBAC
+    for role in BUSINESS_ROLES:
+        _grant_docperm("SO Reminder Timer", role, permlevel=0, read=1, report=1)
+        _grant_docperm("SO Reminder Log", role, permlevel=0, read=1, report=1)
+    for dt in ("SO Reminder Settings", "SO Reminder Timer", "SO Reminder Log"):
+        _grant_docperm(
+            dt,
+            "System Manager",
+            permlevel=0,
+            read=1,
+            write=1,
+            create=1,
+            delete=1,
+            report=1,
+        )
+
     # 4. Defense-in-depth: strip any Custom DocPerm on PO / Item Price (and MR permlevel 1)
     non_purchasing_roles = [r for r in BUSINESS_ROLES if r not in PURCHASING_ROLES]
     if non_purchasing_roles:
@@ -603,6 +619,57 @@ def _ensure_procurement_custom_fields() -> None:
         create_custom_fields(custom_fields, ignore_validate=True, update=True)
 
 
+def _ensure_reminder_defaults() -> None:
+    if not frappe.db.exists("DocType", "SO Reminder Settings"):
+        return
+    settings = frappe.get_single("SO Reminder Settings")
+    dirty = False
+    if settings.get("outbound_enabled") is None:
+        settings.outbound_enabled = 0
+        dirty = True
+    if not settings.get("remind_interval_minutes"):
+        settings.remind_interval_minutes = 30
+        dirty = True
+    if not settings.get("escalation_threshold_minutes"):
+        settings.escalation_threshold_minutes = 240
+        dirty = True
+    if settings.get("work_hours_enabled") is None:
+        settings.work_hours_enabled = 1
+        dirty = True
+    if not settings.get("work_start_time"):
+        settings.work_start_time = "09:00"
+        dirty = True
+    if not settings.get("work_end_time"):
+        settings.work_end_time = "18:30"
+        dirty = True
+    if settings.get("max_retries") is None:
+        settings.max_retries = 2
+        dirty = True
+    if settings.get("smtp_enabled") is None:
+        settings.smtp_enabled = 1
+        dirty = True
+    if settings.get("wecom_enabled") is None:
+        settings.wecom_enabled = 1
+        dirty = True
+
+    existing_roles = {row.role for row in (settings.get("role_routes") or [])}
+    for role_name in BUSINESS_ROLES:
+        if role_name not in existing_roles and frappe.db.exists("Role", role_name):
+            settings.append(
+                "role_routes",
+                {
+                    "role": role_name,
+                    "enabled": 1,
+                    "smtp_emails": "",
+                    "wecom_webhook": "",
+                },
+            )
+            dirty = True
+
+    if dirty:
+        settings.save(ignore_permissions=True)
+
+
 def ensure_base_setup(commit: bool = False) -> None:
     """Idempotently configure the 9 business roles, RBAC isolation, and Chinese locale."""
     _ensure_roles()
@@ -610,6 +677,7 @@ def ensure_base_setup(commit: bool = False) -> None:
     _ensure_procurement_custom_fields()
     _ensure_role_permissions()
     _ensure_sensitive_field_permlevels()
+    _ensure_reminder_defaults()
     _ensure_chinese_locale()
     frappe.clear_cache()
     if commit:

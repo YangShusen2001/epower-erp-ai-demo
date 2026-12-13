@@ -99,6 +99,42 @@ def test_frappe_doctype_report_and_workspace_metadata_are_valid() -> None:
     assert report_meta["report_type"] == "Script Report"
     assert workspace_meta["title"] == "离散制造协同"
 
+    # Ticket 04 reminder DocTypes
+    reminder_doctypes: dict[str, tuple[str, dict[str, Any]]] = {
+        "so_reminder_role_route": ("SO Reminder Role Route", {"istable": 1}),
+        "so_reminder_settings": ("SO Reminder Settings", {"issingle": 1}),
+        "so_reminder_timer": ("SO Reminder Timer", {}),
+        "so_reminder_log": ("SO Reminder Log", {}),
+    }
+    for folder, (expected_name, checks) in reminder_doctypes.items():
+        path = APP_ROOT / "epower_erp" / "doctype" / folder / f"{folder}.json"
+        meta: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        assert meta["doctype"] == "DocType"
+        assert meta["name"] == expected_name
+        assert meta["module"] == "Epower ERP"
+        for k, v in checks.items():
+            assert meta[k] == v
+
+    settings_meta: dict[str, Any] = json.loads(
+        (
+            APP_ROOT
+            / "epower_erp"
+            / "doctype"
+            / "so_reminder_settings"
+            / "so_reminder_settings.json"
+        ).read_text(encoding="utf-8")
+    )
+    settings_fields = {f["fieldname"]: f for f in settings_meta["fields"]}
+    assert settings_fields["outbound_enabled"]["default"] == "0"
+    assert settings_fields["remind_interval_minutes"]["default"] == "30"
+    assert settings_fields["escalation_threshold_minutes"]["default"] == "240"
+    assert settings_fields["work_start_time"]["default"] == "09:00"
+    assert settings_fields["work_end_time"]["default"] == "18:30"
+
+    hooks_text = (APP_ROOT / "hooks.py").read_text(encoding="utf-8")
+    assert '"* * * * *"' in hooks_text
+    assert "epower_erp.controllers.reminders.run_scheduled_reminder_scan" in hooks_text
+
 
 def test_epower_erp_has_no_plaintext_login_code_auth() -> None:
     forbidden_markers = ("login_code", "plaintext_code", "DEMO_PASSCODE")

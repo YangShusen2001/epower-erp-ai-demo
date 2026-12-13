@@ -14,6 +14,7 @@ from epower_erp.controllers.common import (
     publish_tracker_update,
     resolve_actor_role,
 )
+from epower_erp.controllers.reminders import sync_timers_for_tracker
 from epower_erp.rules.bom_review import (
     BOM_ACTION_APPROVE,
     BOM_APPROVED,
@@ -166,6 +167,7 @@ def on_bom_update(doc: Any, method: str | None = None) -> None:
     if tracker_info.get("bom_review_status") in (None, "", "未开始"):
         updates["bom_review_status"] = BOM_DRAFT
     frappe.db.set_value("SO Line Tracker", tracker_name, updates)
+    sync_timers_for_tracker(frappe.get_doc("SO Line Tracker", tracker_name))
 
 
 def on_bom_before_submit(doc: Any, method: str | None = None) -> None:

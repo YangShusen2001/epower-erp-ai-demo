@@ -1,0 +1,139 @@
+{
+ "actions": [],
+ "creation": "2026-12-13 20:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "outbound_enabled",
+  "remind_interval_minutes",
+  "escalation_threshold_minutes",
+  "column_break_timing",
+  "work_hours_enabled",
+  "work_start_time",
+  "work_end_time",
+  "max_retries",
+  "section_channels",
+  "smtp_enabled",
+  "wecom_enabled",
+  "column_break_escalation",
+  "escalation_emails",
+  "escalation_wecom_webhook",
+  "section_routes",
+  "role_routes"
+ ],
+ "fields": [
+  {
+   "default": "0",
+   "fieldname": "outbound_enabled",
+   "fieldtype": "Check",
+   "label": "全局外发总开关（默认关闭）"
+  },
+  {
+   "default": "30",
+   "fieldname": "remind_interval_minutes",
+   "fieldtype": "Int",
+   "label": "单节点催办间隔（分钟）",
+   "reqd": 1
+  },
+  {
+   "default": "240",
+   "fieldname": "escalation_threshold_minutes",
+   "fieldtype": "Int",
+   "label": "超时升级阈值（分钟）",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_timing",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "work_hours_enabled",
+   "fieldtype": "Check",
+   "label": "启用工作时段静音保护"
+  },
+  {
+   "default": "09:00",
+   "fieldname": "work_start_time",
+   "fieldtype": "Data",
+   "label": "工作时段开始（HH:MM）",
+   "reqd": 1
+  },
+  {
+   "default": "18:30",
+   "fieldname": "work_end_time",
+   "fieldtype": "Data",
+   "label": "工作时段结束（HH:MM）",
+   "reqd": 1
+  },
+  {
+   "default": "2",
+   "fieldname": "max_retries",
+   "fieldtype": "Int",
+   "label": "通道失败最大重试次数",
+   "reqd": 1
+  },
+  {
+   "fieldname": "section_channels",
+   "fieldtype": "Section Break",
+   "label": "外发通道与超时升级接收配置"
+  },
+  {
+   "default": "1",
+   "fieldname": "smtp_enabled",
+   "fieldtype": "Check",
+   "label": "启用 SMTP 邮件通道"
+  },
+  {
+   "default": "1",
+   "fieldname": "wecom_enabled",
+   "fieldtype": "Check",
+   "label": "启用企业微信群机器人通道"
+  },
+  {
+   "fieldname": "column_break_escalation",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "escalation_emails",
+   "fieldtype": "Small Text",
+   "label": "超时升级主管/管理员邮箱（逗号分隔）"
+  },
+  {
+   "fieldname": "escalation_wecom_webhook",
+   "fieldtype": "Data",
+   "label": "超时升级企业微信群 Webhook"
+  },
+  {
+   "fieldname": "section_routes",
+   "fieldtype": "Section Break",
+   "label": "各业务岗位通知路由"
+  },
+  {
+   "fieldname": "role_routes",
+   "fieldtype": "Table",
+   "label": "岗位通知路由明细",
+   "options": "SO Reminder Role Route"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-13 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Epower ERP",
+ "name": "SO Reminder Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "role": "System Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
