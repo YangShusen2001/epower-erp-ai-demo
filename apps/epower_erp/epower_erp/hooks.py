@@ -34,11 +34,14 @@ doc_events = {
     "Material Request": {
         "validate": "epower_erp.controllers.procurement.on_material_request_validate",
         "before_submit": "epower_erp.controllers.procurement.on_material_request_before_submit",
+        "on_cancel": "epower_erp.controllers.procurement.on_material_request_cancel",
     },
     "Purchase Order": {
         "validate": "epower_erp.controllers.procurement.on_purchase_order_validate",
         "before_submit": "epower_erp.controllers.procurement.on_purchase_order_before_submit",
         "on_submit": "epower_erp.controllers.procurement.on_purchase_order_submit",
+        "on_cancel": "epower_erp.controllers.procurement.on_purchase_order_cancel",
+        "on_trash": "epower_erp.controllers.procurement.on_purchase_order_trash",
     },
     "SO Line Tracker": {
         "after_insert": "epower_erp.controllers.reminders.on_tracker_after_insert",

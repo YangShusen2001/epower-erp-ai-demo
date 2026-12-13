@@ -189,6 +189,18 @@ def _ensure_role_permissions() -> None:
     _grant_docperm("File", "System Manager", permlevel=0, read=1, write=1, create=1, delete=1)
 
     # 3d. Ticket 03: Net-shortage PR, sourcing pricing, and PO split/submit permissions
+    for role in BUSINESS_ROLES:
+        _grant_docperm("SO Supply Allocation", role, permlevel=0, read=1, report=1)
+    _grant_docperm(
+        "SO Supply Allocation",
+        "System Manager",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        delete=1,
+        report=1,
+    )
     _grant_docperm("BOM", "计划员", permlevel=0, read=1, report=1)
     _grant_docperm("Bin", "计划员", permlevel=0, read=1, report=1)
     _grant_docperm("Stock Entry", "计划员", permlevel=0, read=1, report=1)
@@ -672,6 +684,10 @@ def _ensure_reminder_defaults() -> None:
 
 def ensure_base_setup(commit: bool = False) -> None:
     """Idempotently configure the 9 business roles, RBAC isolation, and Chinese locale."""
+    from epower_erp.patches.v1_0.backfill_tracker_stock_uom import (
+        execute as backfill_tracker_stock_uom,
+    )
+
     _ensure_roles()
     _ensure_bom_custom_fields()
     _ensure_procurement_custom_fields()
@@ -679,6 +695,7 @@ def ensure_base_setup(commit: bool = False) -> None:
     _ensure_sensitive_field_permlevels()
     _ensure_reminder_defaults()
     _ensure_chinese_locale()
+    backfill_tracker_stock_uom()
     frappe.clear_cache()
     if commit:
         frappe.db.commit()

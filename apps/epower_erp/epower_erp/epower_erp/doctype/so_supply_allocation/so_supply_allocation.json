@@ -1,0 +1,168 @@
+{
+ "actions": [],
+ "autoname": "format:SOSA-{YYYY}-{#####}",
+ "creation": "2026-12-13 22:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "so_line_tracker",
+  "sales_order",
+  "company",
+  "item_code",
+  "uom",
+  "required_date",
+  "column_break_qty",
+  "gross_qty",
+  "allocated_stock_qty",
+  "allocated_po_qty",
+  "net_shortage_qty",
+  "material_request",
+  "section_po_slices",
+  "allocated_po_details",
+  "section_status",
+  "status",
+  "released_at",
+  "release_reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "so_line_tracker",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "关联销售订单行追踪",
+   "options": "SO Line Tracker",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sales_order",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "销售订单（SO）",
+   "options": "Sales Order",
+   "reqd": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "公司",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "物料编码",
+   "options": "Item",
+   "reqd": 1
+  },
+  {
+   "fieldname": "uom",
+   "fieldtype": "Link",
+   "label": "库存单位",
+   "options": "UOM"
+  },
+  {
+   "fieldname": "required_date",
+   "fieldtype": "Date",
+   "label": "需用日",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_qty",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "gross_qty",
+   "fieldtype": "Float",
+   "label": "毛需求数量",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "allocated_stock_qty",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "占用可用库存"
+  },
+  {
+   "default": "0",
+   "fieldname": "allocated_po_qty",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "占用在途采购"
+  },
+  {
+   "default": "0",
+   "fieldname": "net_shortage_qty",
+   "fieldtype": "Float",
+   "label": "净缺口数量"
+  },
+  {
+   "fieldname": "material_request",
+   "fieldtype": "Link",
+   "label": "关联请购单（PR）",
+   "options": "Material Request"
+  },
+  {
+   "fieldname": "section_po_slices",
+   "fieldtype": "Section Break",
+   "label": "在途PO占用明细"
+  },
+  {
+   "fieldname": "allocated_po_details",
+   "fieldtype": "Long Text",
+   "label": "在途PO分摊JSON"
+  },
+  {
+   "fieldname": "section_status",
+   "fieldtype": "Section Break",
+   "label": "占用状态"
+  },
+  {
+   "default": "已占用",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "状态",
+   "options": "已占用\n已释放",
+   "reqd": 1
+  },
+  {
+   "fieldname": "released_at",
+   "fieldtype": "Datetime",
+   "label": "释放时间"
+  },
+  {
+   "fieldname": "release_reason",
+   "fieldtype": "Data",
+   "label": "释放原因"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-13 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Epower ERP",
+ "name": "SO Supply Allocation",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

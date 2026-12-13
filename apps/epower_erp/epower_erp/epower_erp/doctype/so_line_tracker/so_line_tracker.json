@@ -14,6 +14,9 @@
   "item_name",
   "qty",
   "uom",
+  "stock_qty",
+  "stock_uom",
+  "conversion_factor",
   "delivery_date",
   "section_stage",
   "current_stage",
@@ -119,6 +122,26 @@
    "fieldtype": "Link",
    "label": "单位",
    "options": "UOM",
+   "read_only": 1
+  },
+  {
+   "fieldname": "stock_qty",
+   "fieldtype": "Float",
+   "label": "库存单位数量",
+   "read_only": 1
+  },
+  {
+   "fieldname": "stock_uom",
+   "fieldtype": "Link",
+   "label": "库存单位",
+   "options": "UOM",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "conversion_factor",
+   "fieldtype": "Float",
+   "label": "单位换算系数",
    "read_only": 1
   },
   {
@@ -319,7 +342,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-13 10:00:00.000000",
+ "modified": "2026-12-13 23:21:00.000000",
  "modified_by": "Administrator",
  "module": "Epower ERP",
  "name": "SO Line Tracker",

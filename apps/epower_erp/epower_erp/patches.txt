@@ -1,1 +1,5 @@
 # Add patch module paths here one per line as needed
+[pre_model_sync]
+
+[post_model_sync]
+epower_erp.patches.v1_0.backfill_tracker_stock_uom

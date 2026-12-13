@@ -52,6 +52,9 @@ class SalesOrderLineInput:
     qty: float
     uom: str
     delivery_date: date | str | None
+    conversion_factor: float = 1.0
+    stock_qty: float | None = None
+    stock_uom: str = ""
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,9 @@ class TrackerInitSpec:
     item_name: str
     qty: float
     uom: str
+    stock_qty: float
+    stock_uom: str
+    conversion_factor: float
     delivery_date: date
     current_stage: str
     spec_confirm_status: str
@@ -146,6 +152,16 @@ def build_initial_tracker_specs(
         if effective_delivery_date is None:
             raise ValueError(f"第 {line.idx} 行缺少交期")
 
+        effective_factor = float(line.conversion_factor)
+        if effective_factor <= 0:
+            raise ValueError(f"第 {line.idx} 行单位换算系数必须大于 0")
+        effective_stock_qty = (
+            float(line.stock_qty)
+            if line.stock_qty is not None and float(line.stock_qty) > 0
+            else round(float(line.qty) * effective_factor, 6)
+        )
+        effective_stock_uom = (line.stock_uom or line.uom or "").strip()
+
         specs.append(
             TrackerInitSpec(
                 sales_order=sales_order,
@@ -156,6 +172,9 @@ def build_initial_tracker_specs(
                 item_name=line.item_name or line.item_code,
                 qty=float(line.qty),
                 uom=line.uom,
+                stock_qty=effective_stock_qty,
+                stock_uom=effective_stock_uom,
+                conversion_factor=effective_factor,
                 delivery_date=effective_delivery_date,
                 current_stage=STAGE_PARALLEL_RD,
                 spec_confirm_status=CONFIRM_PENDING,

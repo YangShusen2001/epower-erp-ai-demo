@@ -12,6 +12,7 @@ from epower_erp.rules.bom_review import (
 )
 from epower_erp.rules.rbac import ADMIN_ROLES, has_any_role
 from epower_erp.rules.so_tracking import (
+    PRICING_NOT_STARTED,
     STAGE_CANCELLED,
     STAGE_MATERIALS_READY,
     STAGE_PENDING_PO,
@@ -38,6 +39,27 @@ class OpenPOLineInput:
     item_code: str
     remaining_stock_qty: float
     schedule_date: date | str | None
+    purchase_order: str = ""
+    purchase_order_item: str = ""
+
+
+@dataclass(frozen=True)
+class AllocatedPOLineSlice:
+    """Portion of a specific Purchase Order Item allocated to an SO Line."""
+
+    purchase_order: str
+    purchase_order_item: str
+    qty: float
+    schedule_date: date | None = None
+
+
+@dataclass(frozen=True)
+class ExistingSupplyAllocation:
+    """Prior active allocations held by other SO Lines for a single item."""
+
+    allocated_stock_qty: float = 0.0
+    allocated_po_by_item: Mapping[str, float] | None = None
+    unassigned_allocated_po_qty: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -49,6 +71,9 @@ class InventorySupplyInput:
     on_time_ordered_qty: float
     late_ordered_qty: float = 0.0
     total_ordered_qty: float = 0.0
+    on_time_po_slices: tuple[AllocatedPOLineSlice, ...] = ()
+    other_allocated_stock_qty: float = 0.0
+    other_allocated_po_qty: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -64,6 +89,9 @@ class NetShortageLine:
     on_time_ordered_qty: float
     late_ordered_qty: float
     net_shortage: float
+    allocated_stock_qty: float = 0.0
+    allocated_on_time_po_qty: float = 0.0
+    allocated_po_slices: tuple[AllocatedPOLineSlice, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -132,28 +160,87 @@ def summarize_on_time_supply(
     bin_ordered_qty: float,
     open_po_lines: Sequence[OpenPOLineInput],
     required_date: date,
+    existing_allocation: ExistingSupplyAllocation | None = None,
+    has_po_breakdown: bool = False,
 ) -> InventorySupplyInput:
-    """Compute available bin stock and split in-transit PO qty by required_date."""
-    available_qty = max(0.0, round(float(bin_actual_qty) - float(bin_reserved_qty), 6))
-    if open_po_lines:
+    """Compute unallocated available bin stock and FIFO on-time PO supply slices."""
+    prior_stock = (
+        max(0.0, float(existing_allocation.allocated_stock_qty))
+        if existing_allocation
+        else 0.0
+    )
+    prior_po_map = (
+        dict(existing_allocation.allocated_po_by_item or {}) if existing_allocation else {}
+    )
+    prior_unassigned_po = (
+        max(0.0, float(existing_allocation.unassigned_allocated_po_qty))
+        if existing_allocation
+        else 0.0
+    )
+
+    raw_available = max(0.0, round(float(bin_actual_qty) - float(bin_reserved_qty), 6))
+    available_qty = max(0.0, round(raw_available - prior_stock, 6))
+
+    on_time_slices: list[AllocatedPOLineSlice] = []
+    if open_po_lines or has_po_breakdown:
+        sorted_lines = sorted(
+            open_po_lines,
+            key=lambda ln: (
+                coerce_date(ln.schedule_date) or date.max,
+                str(ln.purchase_order or ""),
+                str(ln.purchase_order_item or ""),
+            ),
+        )
         on_time_po = 0.0
         late_po = 0.0
-        for line in open_po_lines:
+        other_po_used = 0.0
+        remaining_unassigned = prior_unassigned_po
+        for line in sorted_lines:
             qty = max(0.0, float(line.remaining_stock_qty))
             if qty <= 0:
                 continue
+            poi_key = str(line.purchase_order_item or "").strip()
+            line_prior = max(0.0, float(prior_po_map.get(poi_key, 0.0))) if poi_key else 0.0
+            if line_prior > 0:
+                deducted = min(qty, line_prior)
+                qty = round(qty - deducted, 6)
+                other_po_used += deducted
+            if qty > 0 and remaining_unassigned > 0:
+                deducted = min(qty, remaining_unassigned)
+                qty = round(qty - deducted, 6)
+                remaining_unassigned = round(remaining_unassigned - deducted, 6)
+                other_po_used += deducted
+            if qty <= 0:
+                continue
+
             line_date = coerce_date(line.schedule_date)
             if line_date is not None and line_date <= required_date:
                 on_time_po += qty
+                on_time_slices.append(
+                    AllocatedPOLineSlice(
+                        purchase_order=str(line.purchase_order or ""),
+                        purchase_order_item=poi_key,
+                        qty=round(qty, 6),
+                        schedule_date=line_date,
+                    )
+                )
             else:
                 late_po += qty
+        # Receipts move reserved units from open PO balances into Bin.
+        received_reserved = max(0.0, sum(prior_po_map.values()) - other_po_used
+                                + prior_unassigned_po - remaining_unassigned)
+        prior_stock += received_reserved
+        available_qty = max(0.0, round(raw_available - prior_stock, 6))
         on_time_ordered_qty = round(on_time_po, 6)
         late_ordered_qty = round(late_po, 6)
-        total_ordered_qty = round(max(float(bin_ordered_qty), on_time_po + late_po), 6)
+        total_ordered_qty = round(on_time_po + late_po, 6)
+        total_other_po = round(other_po_used, 6)
     else:
-        on_time_ordered_qty = max(0.0, round(float(bin_ordered_qty), 6))
+        raw_ordered = max(0.0, round(float(bin_ordered_qty), 6))
+        on_time_ordered_qty = max(0.0, round(raw_ordered - prior_unassigned_po, 6))
         late_ordered_qty = 0.0
         total_ordered_qty = on_time_ordered_qty
+        total_other_po = round(min(raw_ordered, prior_unassigned_po), 6)
 
     return InventorySupplyInput(
         item_code=item_code,
@@ -161,7 +248,31 @@ def summarize_on_time_supply(
         on_time_ordered_qty=on_time_ordered_qty,
         late_ordered_qty=late_ordered_qty,
         total_ordered_qty=total_ordered_qty,
+        on_time_po_slices=tuple(on_time_slices),
+        other_allocated_stock_qty=round(min(raw_available, prior_stock), 6),
+        other_allocated_po_qty=total_other_po,
     )
+
+
+def resolve_so_stock_qty(
+    *,
+    so_qty: float,
+    conversion_factor: float = 1.0,
+    stock_qty: float | None = None,
+) -> float:
+    """Resolve finished-good SO Line quantity into stock UOM quantity."""
+    qty_val = float(so_qty)
+    if qty_val <= 0:
+        raise ValueError("销售订单行数量必须大于 0")
+    if stock_qty is not None:
+        stock_val = float(stock_qty)
+        if stock_val <= 0:
+            raise ValueError("销售订单行库存单位数量必须大于 0")
+        return round(stock_val, 6)
+    factor = float(conversion_factor)
+    if factor <= 0:
+        raise ValueError("销售订单行单位换算系数必须大于 0")
+    return round(qty_val * factor, 6)
 
 
 def compute_net_shortage_plan(
@@ -172,22 +283,30 @@ def compute_net_shortage_plan(
     supplies_by_item: Mapping[str, InventorySupplyInput],
     required_date: date,
     item_required_dates: Mapping[str, date | str] | None = None,
+    so_conversion_factor: float = 1.0,
+    so_stock_qty: float | None = None,
+    bom_conversion_factor: float = 1.0,
 ) -> NetShortagePlan:
-    """Calculate max(0, gross_qty - available_qty - on_time_ordered_qty) per BOM component."""
-    if float(so_qty) <= 0:
-        raise ValueError("销售订单行数量必须大于 0")
-    if float(bom_qty) <= 0:
-        raise ValueError("物料清单（BOM）产出数量必须大于 0")
+    """Calculate max(0, gross_qty - available_qty - on_time_ordered_qty) in stock UOM."""
+    effective_so_stock_qty = resolve_so_stock_qty(
+        so_qty=float(so_qty),
+        conversion_factor=float(so_conversion_factor),
+        stock_qty=so_stock_qty,
+    )
+    bom_factor = float(bom_conversion_factor)
+    if float(bom_qty) <= 0 or bom_factor <= 0:
+        raise ValueError("物料清单（BOM）产出数量及换算系数必须大于 0")
+    effective_bom_stock_qty = round(float(bom_qty) * bom_factor, 6)
     if not bom_items:
         raise ValueError("物料清单（BOM）缺少子物料明细，无法核算净缺口")
 
-    per_unit_map = aggregate_bom_items_per_unit(bom_items, bom_qty=float(bom_qty))
+    per_unit_map = aggregate_bom_items_per_unit(bom_items, bom_qty=effective_bom_stock_qty)
     lines: list[NetShortageLine] = []
     override_dates = item_required_dates or {}
 
     for code in sorted(per_unit_map):
         comp = per_unit_map[code]
-        gross_qty = round(float(comp.qty) * float(so_qty), 6)
+        gross_qty = round(float(comp.qty) * effective_so_stock_qty, 6)
         line_req_date = resolve_required_date(override_dates.get(code), required_date)
         supply = supplies_by_item.get(
             code,
@@ -196,6 +315,29 @@ def compute_net_shortage_plan(
         available_qty = max(0.0, round(float(supply.available_qty), 6))
         on_time_qty = max(0.0, round(float(supply.on_time_ordered_qty), 6))
         late_qty = max(0.0, round(float(supply.late_ordered_qty), 6))
+
+        allocated_stock_qty = round(min(gross_qty, available_qty), 6)
+        remaining_after_stock = max(0.0, round(gross_qty - allocated_stock_qty, 6))
+        allocated_on_time_po_qty = round(min(remaining_after_stock, on_time_qty), 6)
+
+        allocated_slices: list[AllocatedPOLineSlice] = []
+        if allocated_on_time_po_qty > 0 and supply.on_time_po_slices:
+            need_from_po = allocated_on_time_po_qty
+            for sl in supply.on_time_po_slices:
+                if need_from_po <= 1e-9:
+                    break
+                take = round(min(need_from_po, float(sl.qty)), 6)
+                if take > 0:
+                    allocated_slices.append(
+                        AllocatedPOLineSlice(
+                            purchase_order=sl.purchase_order,
+                            purchase_order_item=sl.purchase_order_item,
+                            qty=take,
+                            schedule_date=sl.schedule_date,
+                        )
+                    )
+                    need_from_po = round(need_from_po - take, 6)
+
         net_shortage = max(0.0, round(gross_qty - available_qty - on_time_qty, 6))
         lines.append(
             NetShortageLine(
@@ -208,6 +350,9 @@ def compute_net_shortage_plan(
                 on_time_ordered_qty=on_time_qty,
                 late_ordered_qty=late_qty,
                 net_shortage=net_shortage,
+                allocated_stock_qty=allocated_stock_qty,
+                allocated_on_time_po_qty=allocated_on_time_po_qty,
+                allocated_po_slices=tuple(allocated_slices),
             )
         )
 
@@ -622,6 +767,112 @@ def build_po_submitted_tracker_update(
     history = HistoryEntrySpec(
         event_time=now,
         event_type="采购订单正式提交",
+        from_stage=current_stage,
+        to_stage=to_stage,
+        actor=actor,
+        actor_role=actor_role,
+        note=note,
+    )
+    return updates, history
+
+
+def build_po_cancelled_tracker_update(
+    *,
+    current_stage: str,
+    remaining_pos: Iterable[str],
+    remaining_draft_pos: Iterable[str],
+    cancelled_po: str,
+    all_pr_lines_covered: bool,
+    actor: str,
+    actor_role: str,
+    now: datetime,
+) -> tuple[dict[str, Any], HistoryEntrySpec]:
+    """Update linked PO list and revert 采购完成 -> 待执行采购 when a linked PO is cancelled."""
+    remaining_list = [
+        po for po in _merge_ordered_unique([], remaining_pos) if po != cancelled_po.strip()
+    ]
+    draft_list = [
+        po for po in _merge_ordered_unique([], remaining_draft_pos) if po != cancelled_po.strip()
+    ]
+    linked_csv = ", ".join(remaining_list)
+
+    if current_stage == STAGE_CANCELLED:
+        updates: dict[str, Any] = {
+            "current_stage": STAGE_CANCELLED,
+            "linked_purchase_orders": linked_csv,
+        }
+        to_stage = STAGE_CANCELLED
+        note = f"关联采购订单 {cancelled_po} 已取消，已从追踪单移除"
+    elif all_pr_lines_covered and not draft_list and remaining_list:
+        updates = {
+            "current_stage": STAGE_PO_COMPLETED,
+            "linked_purchase_orders": linked_csv,
+            "blocking_reason": "",
+            "current_owner_roles": "",
+        }
+        to_stage = STAGE_PO_COMPLETED
+        note = (
+            f"关联采购订单 {cancelled_po} 已取消；"
+            f"其余正式采购订单（{linked_csv}）仍完整覆盖请购需求"
+        )
+    else:
+        reason_parts = [f"关联采购订单 {cancelled_po} 已取消"]
+        if draft_list:
+            reason_parts.append(f"尚有待提交采购订单草稿：{', '.join(draft_list)}")
+        if not all_pr_lines_covered:
+            reason_parts.append("尚有请购行未覆盖采购订单，请重新拆单或补充下单")
+        blocking_reason = "；".join(reason_parts)
+        updates = {
+            "current_stage": STAGE_PENDING_PO,
+            "linked_purchase_orders": linked_csv,
+            "current_owner_roles": "执行采购",
+            "blocking_reason": blocking_reason,
+        }
+        if current_stage != STAGE_PENDING_PO:
+            updates["stage_entered_at"] = now
+        to_stage = STAGE_PENDING_PO
+        note = blocking_reason
+
+    history = HistoryEntrySpec(
+        event_time=now,
+        event_type="采购订单取消",
+        from_stage=current_stage,
+        to_stage=to_stage,
+        actor=actor,
+        actor_role=actor_role,
+        note=note,
+    )
+    return updates, history
+
+
+def build_mr_cancelled_tracker_update(
+    *,
+    current_stage: str,
+    cancelled_mr: str,
+    actor: str,
+    actor_role: str,
+    now: datetime,
+) -> tuple[dict[str, Any], HistoryEntrySpec]:
+    """Revert tracker to 待采购请购 when its active Material Request is cancelled."""
+    if current_stage == STAGE_CANCELLED:
+        updates: dict[str, Any] = {"material_request": ""}
+        to_stage = STAGE_CANCELLED
+        note = f"关联采购请购单 {cancelled_mr} 已取消"
+    else:
+        to_stage = STAGE_PENDING_PR
+        note = f"采购请购单 {cancelled_mr} 已取消，已释放库存/在途占用并退回待采购请购"
+        updates = {
+            "current_stage": STAGE_PENDING_PR,
+            "material_request": "",
+            "pricing_status": PRICING_NOT_STARTED,
+            "current_owner_roles": "计划员",
+            "blocking_reason": "采购请购单已取消，请重新核算净缺口并生成 PR",
+            "stage_entered_at": now,
+        }
+
+    history = HistoryEntrySpec(
+        event_time=now,
+        event_type="采购请购单取消",
         from_stage=current_stage,
         to_stage=to_stage,
         actor=actor,

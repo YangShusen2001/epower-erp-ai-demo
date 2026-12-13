@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import frappe
@@ -13,6 +14,8 @@ from epower_erp.controllers.common import (
 )
 from epower_erp.rules.procurement import (
     PRLinePricingState,
+    build_mr_cancelled_tracker_update,
+    build_po_cancelled_tracker_update,
     build_po_gate_blocked_tracker_update,
     build_po_submitted_tracker_update,
     can_execute_purchase_order,
@@ -21,6 +24,12 @@ from epower_erp.rules.procurement import (
     validate_pr_generation_prerequisites,
 )
 from epower_erp.rules.rbac import BUSINESS_ROLES
+from epower_erp.rules.so_tracking import (
+    PRICING_NOT_STARTED,
+    STAGE_MATERIALS_READY,
+    STAGE_PENDING_PR,
+    HistoryEntrySpec,
+)
 
 
 def _item_price_is_valid_today(row: Any, today_str: str) -> bool:
@@ -102,17 +111,116 @@ def _collect_po_tracker_names(doc: Any) -> list[str]:
     return names
 
 
-def _record_po_gate_block_on_trackers(
+def release_supply_allocations_for_tracker(
+    tracker_name: str,
+    *,
+    reason: str,
+    now: Any = None,
+) -> int:
+    """Release all active SO Supply Allocation rows held by an SO Line Tracker."""
+    if not tracker_name or not frappe.db.exists("DocType", "SO Supply Allocation"):
+        return 0
+    active_names = frappe.db.sql(
+        """SELECT name FROM `tabSO Supply Allocation`
+           WHERE so_line_tracker=%s AND status='已占用' FOR UPDATE""",
+        (tracker_name,),
+    )
+    if not active_names:
+        return 0
+    ts = now or now_datetime()
+    cleaned_reason = (reason or "")[:140]
+    for (alloc_name,) in active_names:
+        frappe.db.set_value(
+            "SO Supply Allocation",
+            alloc_name,
+            {
+                "status": "已释放",
+                "released_at": ts,
+                "release_reason": cleaned_reason,
+            },
+        )
+    return len(active_names)
+
+
+def release_po_allocations_on_po_cancel(
+    po_name: str,
+    *,
+    reason: str,
+    now: Any = None,
+) -> int:
+    """Remove cancelled Purchase Order slices from active SO Supply Allocation rows."""
+    if not po_name or not frappe.db.exists("DocType", "SO Supply Allocation"):
+        return 0
+    rows = frappe.db.sql(
+        """SELECT name, so_line_tracker, allocated_stock_qty, allocated_po_details
+           FROM `tabSO Supply Allocation`
+           WHERE status='已占用' AND allocated_po_qty>0 FOR UPDATE""",
+        as_dict=True,
+    )
+    updated = 0
+    ts = now or now_datetime()
+    cleaned_reason = (reason or "")[:140]
+    for row in rows:
+        raw_details = str(row.get("allocated_po_details") or "").strip()
+        if not raw_details:
+            continue
+        try:
+            slices = json.loads(raw_details)
+        except ValueError:
+            continue
+        if not isinstance(slices, list):
+            continue
+        kept = [
+            s
+            for s in slices
+            if isinstance(s, dict) and str(s.get("purchase_order") or "") != po_name
+        ]
+        if len(kept) == len(slices):
+            continue
+        new_po_qty = round(sum(flt(s.get("qty")) for s in kept), 6)
+        stock_qty = flt(row.get("allocated_stock_qty"))
+        update_vals: dict[str, Any] = {
+            "allocated_po_qty": new_po_qty,
+            "allocated_po_details": json.dumps(kept, ensure_ascii=False),
+        }
+        if stock_qty <= 1e-9 and new_po_qty <= 1e-9:
+            update_vals.update(
+                {
+                    "status": "已释放",
+                    "released_at": ts,
+                    "release_reason": cleaned_reason,
+                }
+            )
+        frappe.db.set_value("SO Supply Allocation", row["name"], update_vals)
+        tracker = frappe.get_doc("SO Line Tracker", row.so_line_tracker, for_update=True)
+        if tracker.current_stage == STAGE_MATERIALS_READY:
+            # A general PO can supply multiple ready orders without a direct tracker link.
+            release_supply_allocations_for_tracker(tracker.name, reason=reason, now=ts)
+            note = f"{reason}，请重新核算净缺口"
+            apply_tracker_transition(
+                tracker,
+                dict(current_stage=STAGE_PENDING_PR, current_owner_roles="计划员",
+                     stage_entered_at=ts, blocking_reason=note, pricing_status=PRICING_NOT_STARTED),
+                HistoryEntrySpec(event_time=ts, event_type="采购订单取消",
+                                 from_stage=tracker.current_stage, to_stage=STAGE_PENDING_PR,
+                                 actor=frappe.session.user, actor_role="执行采购", note=note),
+            )
+            tracker.save(ignore_permissions=True)
+            publish_tracker_update(tracker.name)
+        elif tracker.material_request:
+            tracker.db_set("blocking_reason", f"{reason}，原在途占用失效，请复核请购缺口")
+        updated += 1
+    return updated
+
+
+def _write_po_gate_block_rows(
     tracker_names: list[str],
     *,
     reason: str,
     actor: str,
     actor_role: str,
+    now: Any,
 ) -> None:
-    """Persist explicit blocking_reason and audit row on trackers blocked from PO execution."""
-    if not tracker_names:
-        return
-    now = now_datetime()
     for tracker_name in tracker_names:
         if not frappe.db.exists("SO Line Tracker", tracker_name):
             continue
@@ -127,6 +235,41 @@ def _record_po_gate_block_on_trackers(
         apply_tracker_transition(tracker, updates, history)
         tracker.save(ignore_permissions=True)
         publish_tracker_update(tracker.name)
+
+
+def _record_po_gate_block_on_trackers(
+    tracker_names: list[str],
+    *,
+    reason: str,
+    actor: str,
+    actor_role: str,
+) -> None:
+    """Persist blocking_reason and audit row even if Frappe rolls back the outer exception tx."""
+    if not tracker_names:
+        return
+    now = now_datetime()
+    captured_names = list(tracker_names)
+    _write_po_gate_block_rows(
+        captured_names,
+        reason=reason,
+        actor=actor,
+        actor_role=actor_role,
+        now=now,
+    )
+
+    def _persist_after_rollback() -> None:
+        if not any(frappe.db.exists("SO Line Tracker", name) for name in captured_names):
+            return
+        _write_po_gate_block_rows(
+            captured_names,
+            reason=reason,
+            actor=actor,
+            actor_role=actor_role,
+            now=now,
+        )
+        frappe.db.commit()
+
+    frappe.db.after_rollback.add(_persist_after_rollback)
 
 
 def build_pr_pricing_states(mr_doc: Any, tracker_name: str) -> list[PRLinePricingState]:
@@ -358,7 +501,10 @@ def on_purchase_order_before_submit(doc: Any, method: str | None = None) -> None
 
 
 def query_linked_pos_for_tracker(
-    tracker_name: str, material_request: str
+    tracker_name: str,
+    material_request: str,
+    *,
+    exclude_po: str = "",
 ) -> list[dict[str, Any]]:
     """Return deduplicated non-cancelled Purchase Order summaries linked to a tracker."""
     or_filters: list[list[Any]] = [
@@ -371,9 +517,13 @@ def query_linked_pos_for_tracker(
         )
         or_filters.append(["Purchase Order Item", "material_request", "=", material_request])
 
+    filters: list[list[Any]] = [["Purchase Order", "docstatus", "in", [0, 1]]]
+    if exclude_po:
+        filters.append(["Purchase Order", "name", "!=", exclude_po])
+
     rows = frappe.get_all(
         "Purchase Order",
-        filters=[["Purchase Order", "docstatus", "in", [0, 1]]],
+        filters=filters,
         or_filters=or_filters,
         fields=[
             "name",
@@ -409,23 +559,33 @@ def query_linked_pos_for_tracker(
     return result
 
 
-def _all_mr_lines_covered_by_submitted_po(material_request: str) -> bool:
+def get_uncovered_mr_item_quantities(
+    material_request: str,
+    *,
+    include_draft_pos: bool = True,
+    exclude_po: str = "",
+) -> dict[str, float]:
+    """Return remaining uncovered quantity per Material Request Item across active POs."""
     if not material_request or not frappe.db.exists("Material Request", material_request):
-        return True
+        return {}
     mr_items = frappe.get_all(
         "Material Request Item",
         filters={"parent": material_request, "parenttype": "Material Request"},
         fields=["name", "qty", "stock_qty"],
     )
     if not mr_items:
-        return True
+        return {}
     mr_item_names = [str(row["name"]) for row in mr_items]
+    docstatuses = [0, 1] if include_draft_pos else [1]
+    po_filters: dict[str, Any] = {
+        "material_request_item": ["in", mr_item_names],
+        "docstatus": ["in", docstatuses],
+    }
+    if exclude_po:
+        po_filters["parent"] = ["!=", exclude_po]
     po_items = frappe.get_all(
         "Purchase Order Item",
-        filters={
-            "material_request_item": ["in", mr_item_names],
-            "docstatus": 1,
-        },
+        filters=po_filters,
         fields=["material_request_item", "qty", "stock_qty"],
     )
     ordered_by_mri: dict[str, float] = {}
@@ -434,11 +594,29 @@ def _all_mr_lines_covered_by_submitted_po(material_request: str) -> bool:
         ordered_qty = flt(row.get("stock_qty")) or flt(row.get("qty"))
         ordered_by_mri[mri_name] = ordered_by_mri.get(mri_name, 0.0) + ordered_qty
 
+    uncovered: dict[str, float] = {}
     for mr_row in mr_items:
+        mri_name = str(mr_row["name"])
         required_qty = flt(mr_row.get("stock_qty")) or flt(mr_row.get("qty"))
-        if ordered_by_mri.get(str(mr_row["name"]), 0.0) + 1e-6 < required_qty:
-            return False
-    return True
+        remaining = max(0.0, round(required_qty - ordered_by_mri.get(mri_name, 0.0), 6))
+        if remaining > 1e-6:
+            uncovered[mri_name] = remaining
+    return uncovered
+
+
+def _all_mr_lines_covered_by_submitted_po(
+    material_request: str,
+    *,
+    exclude_po: str = "",
+) -> bool:
+    if not material_request or not frappe.db.exists("Material Request", material_request):
+        return True
+    uncovered = get_uncovered_mr_item_quantities(
+        material_request,
+        include_draft_pos=False,
+        exclude_po=exclude_po,
+    )
+    return len(uncovered) == 0
 
 
 def on_purchase_order_submit(doc: Any, method: str | None = None) -> None:
@@ -480,3 +658,85 @@ def on_purchase_order_submit(doc: Any, method: str | None = None) -> None:
         apply_tracker_transition(tracker, updates, history)
         tracker.save(ignore_permissions=True)
         publish_tracker_update(tracker.name)
+
+
+def on_material_request_cancel(doc: Any, method: str | None = None) -> None:
+    """Release supply allocations and revert tracker to 待采购请购 when its PR is cancelled."""
+    tracker_name = str(doc.get("epower_so_line_tracker") or "").strip()
+    if not tracker_name:
+        return
+    now = now_datetime()
+    release_supply_allocations_for_tracker(
+        tracker_name,
+        reason=f"采购请购单 {doc.name} 已取消",
+        now=now,
+    )
+    if not frappe.db.exists("SO Line Tracker", tracker_name):
+        return
+    tracker = frappe.get_doc("SO Line Tracker", tracker_name)
+    if str(tracker.get("material_request") or "") != str(doc.name):
+        return
+    user = frappe.session.user or "Administrator"
+    actor_role = resolve_actor_role(user, preferred_role="计划员")
+    updates, history = build_mr_cancelled_tracker_update(
+        current_stage=str(tracker.get("current_stage") or ""),
+        cancelled_mr=str(doc.name),
+        actor=user,
+        actor_role=actor_role,
+        now=now,
+    )
+    apply_tracker_transition(tracker, updates, history)
+    tracker.save(ignore_permissions=True)
+    publish_tracker_update(tracker.name)
+
+
+def _sync_trackers_on_po_removed(doc: Any, *, exclude_po: str = "") -> None:
+    now = now_datetime()
+    release_po_allocations_on_po_cancel(
+        str(doc.name),
+        reason=f"采购订单 {doc.name} 已取消或删除",
+        now=now,
+    )
+    tracker_names = _collect_po_tracker_names(doc)
+    if not tracker_names:
+        return
+    user = frappe.session.user or "Administrator"
+    actor_role = resolve_actor_role(user, preferred_role="执行采购")
+    for tracker_name in tracker_names:
+        if not frappe.db.exists("SO Line Tracker", tracker_name):
+            continue
+        tracker = frappe.get_doc("SO Line Tracker", tracker_name)
+        material_request = str(tracker.get("material_request") or "")
+        linked_rows = query_linked_pos_for_tracker(
+            tracker.name, material_request, exclude_po=exclude_po
+        )
+        remaining_pos = [str(row["name"]) for row in linked_rows]
+        draft_pos = [
+            str(row["name"]) for row in linked_rows if int(row.get("docstatus") or 0) == 0
+        ]
+        all_covered = _all_mr_lines_covered_by_submitted_po(
+            material_request, exclude_po=exclude_po
+        )
+        updates, history = build_po_cancelled_tracker_update(
+            current_stage=str(tracker.get("current_stage") or ""),
+            remaining_pos=remaining_pos,
+            remaining_draft_pos=draft_pos,
+            cancelled_po=str(doc.name),
+            all_pr_lines_covered=all_covered,
+            actor=user,
+            actor_role=actor_role,
+            now=now,
+        )
+        apply_tracker_transition(tracker, updates, history)
+        tracker.save(ignore_permissions=True)
+        publish_tracker_update(tracker.name)
+
+
+def on_purchase_order_cancel(doc: Any, method: str | None = None) -> None:
+    """Release general-PO allocations and update linked SO Line Trackers when PO cancels."""
+    _sync_trackers_on_po_removed(doc, exclude_po=str(doc.name))
+
+
+def on_purchase_order_trash(doc: Any, method: str | None = None) -> None:
+    """Update linked SO Line Trackers when a draft PO is deleted."""
+    _sync_trackers_on_po_removed(doc, exclude_po=str(doc.name))

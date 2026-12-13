@@ -32,7 +32,10 @@ def test_build_initial_tracker_specs_creates_one_to_one_trackers_per_line() -> N
                 item_code="FG-LOCK-01",
                 item_name="精密门锁外壳",
                 qty=100.0,
-                uom="件",
+                uom="箱",
+                conversion_factor=10.0,
+                stock_qty=1000.0,
+                stock_uom="件",
                 delivery_date=date(2026, 12, 20),
             ),
             SalesOrderLineInput(
@@ -59,6 +62,10 @@ def test_build_initial_tracker_specs_creates_one_to_one_trackers_per_line() -> N
     assert first.customer == "华东五金客户A"
     assert first.item_code == "FG-LOCK-01"
     assert first.qty == 100.0
+    assert first.uom == "箱"
+    assert first.stock_qty == 1000.0
+    assert first.stock_uom == "件"
+    assert first.conversion_factor == 10.0
     assert first.delivery_date == date(2026, 12, 20)
     assert first.current_stage == STAGE_PARALLEL_RD
     assert first.spec_confirm_status == CONFIRM_PENDING
@@ -78,6 +85,9 @@ def test_build_initial_tracker_specs_creates_one_to_one_trackers_per_line() -> N
     # Line without delivery_date falls back to SO header delivery_date
     assert second.sales_order_item == "SOI-002"
     assert second.so_item_idx == 2
+    assert second.stock_qty == 250.0
+    assert second.stock_uom == "件"
+    assert second.conversion_factor == 1.0
     assert second.delivery_date == date(2026, 12, 25)
     assert second.current_stage == STAGE_PARALLEL_RD
 
@@ -243,3 +253,16 @@ def test_build_tracker_view_payload_structures_fields_and_redacts_prices() -> No
     assert len(sales_view["history"]) == 1
     assert "purchase_rate" not in sales_view
     assert "grand_total" not in sales_view
+
+
+def test_invalid_box_conversion_never_defaults_to_one() -> None:
+    with pytest.raises(ValueError, match="换算"):
+        build_initial_tracker_specs(
+            sales_order="SO",
+            customer="C",
+            order_delivery_date=date(2026, 12, 15),
+            items=[SalesOrderLineInput("L", 1, "FG", "FG", 5, "Box", None, 0, None, "Nos")],
+            actor="sales",
+            actor_role="销售跟单",
+            now=datetime(2026, 12, 13),
+        )

@@ -7,6 +7,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from epower_erp.controllers.common import apply_tracker_transition, resolve_actor_role
+from epower_erp.controllers.procurement import release_supply_allocations_for_tracker
 from epower_erp.rules.so_tracking import (
     SalesOrderLineInput,
     build_cancel_transition,
@@ -29,6 +30,16 @@ def on_sales_order_submit(doc: Any, method: str | None = None) -> None:
             qty=float(item.qty or 0),
             uom=item.uom or item.stock_uom or "",
             delivery_date=item.delivery_date,
+            conversion_factor=float(
+                item.get("conversion_factor")
+                or (1 if item.get("uom") == item.get("stock_uom") else 0)
+            ),
+            stock_qty=(
+                float(item.get("stock_qty"))
+                if item.get("stock_qty") not in (None, "") and float(item.get("stock_qty") or 0) > 0
+                else None
+            ),
+            stock_uom=str(item.get("stock_uom") or item.get("uom") or ""),
         )
         for item in (doc.items or [])
     ]
@@ -58,6 +69,9 @@ def on_sales_order_submit(doc: Any, method: str | None = None) -> None:
                 "item_name": spec.item_name,
                 "qty": spec.qty,
                 "uom": spec.uom,
+                "stock_qty": spec.stock_qty,
+                "stock_uom": spec.stock_uom,
+                "conversion_factor": spec.conversion_factor,
                 "delivery_date": spec.delivery_date,
                 "current_stage": spec.current_stage,
                 "spec_confirm_status": spec.spec_confirm_status,
@@ -86,7 +100,12 @@ def on_sales_order_cancel(doc: Any, method: str | None = None) -> None:
         pluck="name",
     )
     for tracker_name in tracker_names:
-        tracker = frappe.get_doc("SO Line Tracker", tracker_name)
+        tracker = frappe.get_doc("SO Line Tracker", tracker_name, for_update=True)
+        release_supply_allocations_for_tracker(
+            tracker_name,
+            reason=f"销售订单 {doc.name} 已取消",
+            now=now,
+        )
         updates, history = build_cancel_transition(
             current_stage=tracker.current_stage or "",
             actor=actor,

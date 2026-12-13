@@ -8,10 +8,14 @@ from epower_erp.rules.procurement import (
     PRICING_NOT_REQUIRED,
     PRICING_PENDING,
     PRICING_READY,
+    AllocatedPOLineSlice,
+    ExistingSupplyAllocation,
     InventorySupplyInput,
     OpenPOLineInput,
     PRLinePricingState,
     build_materials_ready_tracker_update,
+    build_mr_cancelled_tracker_update,
+    build_po_cancelled_tracker_update,
     build_po_drafts_created_tracker_update,
     build_po_gate_blocked_tracker_update,
     build_po_submitted_tracker_update,
@@ -24,6 +28,7 @@ from epower_erp.rules.procurement import (
     evaluate_pr_pricing_readiness,
     plan_purchase_orders_by_supplier,
     resolve_required_date,
+    resolve_so_stock_qty,
     summarize_on_time_supply,
     validate_pr_generation_prerequisites,
     validate_pr_ready_for_po,
@@ -505,3 +510,241 @@ def test_procurement_tracker_transition_builders() -> None:
     assert done_sub["current_owner_roles"] == ""
     assert done_sub["linked_purchase_orders"] == "PO-001, PO-002"
     assert done_hist.to_stage == STAGE_PO_COMPLETED
+
+
+def test_cross_order_supply_allocation_deduction_and_fifo_po_slicing() -> None:
+    req_date = date(2026, 12, 25)
+    bom_items = [
+        BOMItemSnapshot(
+            "RM-STEEL",
+            "304不锈钢板",
+            1.0,
+            "Kg",
+            conversion_factor=1.0,
+            stock_qty=1.0,
+            stock_uom="Kg",
+        )
+    ]
+
+    # Line 1 consumes 80 out of 100 stock -> 0 shortage
+    s1 = summarize_on_time_supply(
+        item_code="RM-STEEL",
+        bin_actual_qty=100.0,
+        bin_reserved_qty=0.0,
+        bin_ordered_qty=40.0,
+        open_po_lines=[
+            OpenPOLineInput("RM-STEEL", 15.0, date(2026, 12, 21), "PO-002", "POI-2"),
+            OpenPOLineInput("RM-STEEL", 25.0, date(2026, 12, 19), "PO-001", "POI-1"),
+        ],
+        required_date=req_date,
+        has_po_breakdown=True,
+    )
+    plan1 = compute_net_shortage_plan(
+        so_qty=80.0,
+        bom_qty=1.0,
+        bom_items=bom_items,
+        supplies_by_item={"RM-STEEL": s1},
+        required_date=req_date,
+    )
+    assert plan1.is_materials_ready is True
+    assert plan1.lines[0].allocated_stock_qty == 80.0
+    assert plan1.lines[0].allocated_on_time_po_qty == 0.0
+
+    # Line 2 sees 20 remaining stock + 40 on-time PO -> allocates 20 stock + 40 PO (FIFO)
+    alloc_after_line1 = ExistingSupplyAllocation(allocated_stock_qty=80.0)
+    s2 = summarize_on_time_supply(
+        item_code="RM-STEEL",
+        bin_actual_qty=100.0,
+        bin_reserved_qty=0.0,
+        bin_ordered_qty=40.0,
+        open_po_lines=[
+            OpenPOLineInput("RM-STEEL", 15.0, date(2026, 12, 21), "PO-002", "POI-2"),
+            OpenPOLineInput("RM-STEEL", 25.0, date(2026, 12, 19), "PO-001", "POI-1"),
+        ],
+        required_date=req_date,
+        existing_allocation=alloc_after_line1,
+        has_po_breakdown=True,
+    )
+    assert s2.available_qty == 20.0
+    assert s2.on_time_ordered_qty == 40.0
+    plan2 = compute_net_shortage_plan(
+        so_qty=80.0,
+        bom_qty=1.0,
+        bom_items=bom_items,
+        supplies_by_item={"RM-STEEL": s2},
+        required_date=req_date,
+    )
+    line2 = plan2.lines[0]
+    assert line2.allocated_stock_qty == 20.0
+    assert line2.allocated_on_time_po_qty == 40.0
+    assert line2.net_shortage == 20.0
+    assert line2.allocated_po_slices == (
+        AllocatedPOLineSlice("PO-001", "POI-1", 25.0, date(2026, 12, 19)),
+        AllocatedPOLineSlice("PO-002", "POI-2", 15.0, date(2026, 12, 21)),
+    )
+
+    # Line 3 sees 0 stock + 0 free PO when all POs are earmarked or allocated
+    alloc_after_line2 = ExistingSupplyAllocation(
+        allocated_stock_qty=100.0,
+        allocated_po_by_item={"POI-1": 25.0, "POI-2": 15.0},
+    )
+    s3 = summarize_on_time_supply(
+        item_code="RM-STEEL",
+        bin_actual_qty=100.0,
+        bin_reserved_qty=0.0,
+        bin_ordered_qty=40.0,
+        open_po_lines=[
+            OpenPOLineInput("RM-STEEL", 15.0, date(2026, 12, 21), "PO-002", "POI-2"),
+            OpenPOLineInput("RM-STEEL", 25.0, date(2026, 12, 19), "PO-001", "POI-1"),
+        ],
+        required_date=req_date,
+        existing_allocation=alloc_after_line2,
+        has_po_breakdown=True,
+    )
+    assert s3.available_qty == 0.0
+    assert s3.on_time_ordered_qty == 0.0
+
+    # With has_po_breakdown=True and empty open_po_lines, do NOT fall back to bin_ordered_qty
+    s_earmarked_only = summarize_on_time_supply(
+        item_code="RM-STEEL",
+        bin_actual_qty=0.0,
+        bin_reserved_qty=0.0,
+        bin_ordered_qty=30.0,
+        open_po_lines=[],
+        required_date=req_date,
+        has_po_breakdown=True,
+    )
+    assert s_earmarked_only.on_time_ordered_qty == 0.0
+
+    # Releasing Line 1 restores 80 stock for Line 4
+    alloc_after_release = ExistingSupplyAllocation(
+        allocated_stock_qty=20.0,
+        allocated_po_by_item={"POI-1": 25.0, "POI-2": 15.0},
+    )
+    s4 = summarize_on_time_supply(
+        item_code="RM-STEEL",
+        bin_actual_qty=100.0,
+        bin_reserved_qty=0.0,
+        bin_ordered_qty=40.0,
+        open_po_lines=[
+            OpenPOLineInput("RM-STEEL", 15.0, date(2026, 12, 21), "PO-002", "POI-2"),
+            OpenPOLineInput("RM-STEEL", 25.0, date(2026, 12, 19), "PO-001", "POI-1"),
+        ],
+        required_date=req_date,
+        existing_allocation=alloc_after_release,
+        has_po_breakdown=True,
+    )
+    assert s4.available_qty == 80.0
+
+
+def test_cross_uom_so_qty_conversion_and_po_mr_cancel_builders() -> None:
+    assert resolve_so_stock_qty(so_qty=5.0, conversion_factor=10.0, stock_qty=None) == 50.0
+    assert resolve_so_stock_qty(so_qty=5.0, conversion_factor=10.0, stock_qty=50.0) == 50.0
+    with pytest.raises(ValueError, match="换算"):
+        resolve_so_stock_qty(so_qty=5.0, conversion_factor=0.0, stock_qty=None)
+
+    bom_items = [
+        BOMItemSnapshot(
+            "RM-STEEL",
+            "304不锈钢板",
+            2.0,
+            "Kg",
+            conversion_factor=1.0,
+            stock_qty=2.0,
+            stock_uom="Kg",
+        )
+    ]
+    # SO is 5 Box (factor 10 -> 50 Nos); BOM is 2 Kg per 1 Nos -> gross_qty = 100 Kg
+    plan = compute_net_shortage_plan(
+        so_qty=5.0,
+        so_conversion_factor=10.0,
+        bom_qty=1.0,
+        bom_conversion_factor=1.0,
+        bom_items=bom_items,
+        supplies_by_item={"RM-STEEL": InventorySupplyInput("RM-STEEL", 10.0, 0.0)},
+        required_date=date(2026, 12, 25),
+    )
+    assert plan.lines[0].gross_qty == 100.0
+    assert plan.lines[0].net_shortage == 90.0
+
+    # BOM output UOM factor = 2 (1 Pair=2 Nos -> 2 Kg/Pair = 1 Kg/Nos -> 50 Nos * 1 = 50)
+    plan_bom_uom = compute_net_shortage_plan(
+        so_qty=5.0,
+        so_conversion_factor=10.0,
+        bom_qty=1.0,
+        bom_conversion_factor=2.0,
+        bom_items=bom_items,
+        supplies_by_item={},
+        required_date=date(2026, 12, 25),
+    )
+    assert plan_bom_uom.lines[0].gross_qty == 50.0
+
+    now = datetime(2026, 12, 13, 21, 0, 0)
+    po_cancel_upd, po_cancel_hist = build_po_cancelled_tracker_update(
+        current_stage=STAGE_PO_COMPLETED,
+        remaining_pos=["PO-001"],
+        remaining_draft_pos=[],
+        cancelled_po="PO-002",
+        all_pr_lines_covered=False,
+        actor="buyer@epower.local",
+        actor_role="执行采购",
+        now=now,
+    )
+    assert po_cancel_upd["current_stage"] == STAGE_PENDING_PO
+    assert po_cancel_upd["linked_purchase_orders"] == "PO-001"
+    assert po_cancel_upd["current_owner_roles"] == "执行采购"
+    assert po_cancel_upd["stage_entered_at"] == now
+    assert "PO-002" in po_cancel_upd["blocking_reason"]
+    assert po_cancel_hist.event_type == "采购订单取消"
+    assert po_cancel_hist.to_stage == STAGE_PENDING_PO
+
+    # Cancelling PO on an already-cancelled tracker stays 已取消 while removing cancelled PO
+    po_cancel_stay, _ = build_po_cancelled_tracker_update(
+        current_stage=STAGE_CANCELLED,
+        remaining_pos=[],
+        remaining_draft_pos=[],
+        cancelled_po="PO-002",
+        all_pr_lines_covered=False,
+        actor="buyer@epower.local",
+        actor_role="执行采购",
+        now=now,
+    )
+    assert po_cancel_stay["current_stage"] == STAGE_CANCELLED
+    assert po_cancel_stay["linked_purchase_orders"] == ""
+
+    mr_cancel_upd, mr_cancel_hist = build_mr_cancelled_tracker_update(
+        current_stage=STAGE_PENDING_PRICING,
+        cancelled_mr="MR-2026-0001",
+        actor="planner@epower.local",
+        actor_role="计划员",
+        now=now,
+    )
+    assert mr_cancel_upd["current_stage"] == STAGE_PENDING_PR
+    assert mr_cancel_upd["material_request"] == ""
+    assert mr_cancel_upd["pricing_status"] == "未开始"
+    assert mr_cancel_upd["current_owner_roles"] == "计划员"
+    assert mr_cancel_hist.event_type == "采购请购单取消"
+
+
+def test_receipts_do_not_free_reserved_supply() -> None:
+    # Eight units were promised from PO1. Only three remain in transit.
+    supply = summarize_on_time_supply(
+        item_code="RM",
+        bin_actual_qty=7,
+        bin_reserved_qty=0,
+        bin_ordered_qty=3,
+        open_po_lines=[OpenPOLineInput("RM", 3, "2026-12-14", "PO1", "ROW1")],
+        required_date=date(2026, 12, 15),
+        existing_allocation=ExistingSupplyAllocation(allocated_po_by_item={"ROW1": 8}),
+    )
+    assert supply.available_qty == 2
+    assert supply.on_time_ordered_qty == 0
+    with pytest.raises(ValueError):
+        compute_net_shortage_plan(
+            so_qty=1,
+            bom_qty=1,
+            bom_conversion_factor=0,
+            bom_items=[BOMItemSnapshot(item_code="RM", item_name="RM", qty=1, uom="Nos")],
+            supplies_by_item={},
+            required_date=date(2026, 12, 15),
+        )

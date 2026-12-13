@@ -32,3 +32,13 @@
   - `mypy apps/epower_erp/epower_erp tests/unit`: **0 issues in 44 source files**.
   - `ruff check apps/epower_erp tests`: **All checks passed**.
   - Container `bench --site erp.localhost run-tests --app epower_erp`: **Ran 11 tests in 100.315s -> OK** (including native `Stock Entry` + `Bin` + on-time vs late PO net shortage, zero-shortage short-circuit, historical price reference without auto-fill, hard PO gate + `SO Line Tracker` blocker logging, supplier split/merge + zero `Email Queue` submit, and 7-role non-purchasing price/amount redaction).
+
+### 2026-12-13 独立审查修复与验收（待人工复核）
+
+- 以公司和物料为范围，提交请购前锁定追踪行及物料，读取最新库存、在途行和其他订单占用。预览不占用，齐料和部分缺口均保存占用。取消 SO 或 PR 释放占用，取消普通在途 PO 后原齐料行退回重算。
+- 跨单用例中库存 100、准时在途 30，第一单占用 80，第二单需求 80，实际缺口 30。专用 PO 不再作为共享供应。覆盖部分到货、取消释放与重新分配。
+- 5 箱 × 10 件/箱 × 每件 2 个子件，毛需求为 100。增加库存单位字段、存量回填和无效换算系数拦截。
+- 两张供应商 PO 中取消一张后，仅保留有效关联并补转未覆盖的请购行。转单和直接创建 PO 被拦截后执行完整事务回滚，核对缺价、缺供应商原因及拦截历史。
+- 基线复现了库存数量为 0、取消后仍为采购完成及回滚后拦截历史丢失。补齐隔离测试的采购价目后，跨订单分配与释放用例单独复测通过。
+- 最终双层验收通过。pytest 50/50，mypy 91 个文件无错误，ruff 通过，隔离 Frappe 21/21（175.254 秒）。
+- erp.localhost 已备份并迁移。3 条追踪记录已补齐库存数量、单位及换算系数。迁移前后均为 3 张 SO、6 张 BOM、0 张 PR、0 张 PO，邮件队列为 0。

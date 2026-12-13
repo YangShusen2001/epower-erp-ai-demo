@@ -99,6 +99,25 @@ def test_frappe_doctype_report_and_workspace_metadata_are_valid() -> None:
     assert "无需采购" in field_by_name["pricing_status"]["options"]
     assert field_by_name["history"]["options"] == "SO Line Tracker History"
     assert field_by_name["bom_review_logs"]["options"] == "SO Line BOM Review Log"
+    assert field_by_name["stock_qty"]["fieldtype"] == "Float"
+    assert field_by_name["stock_uom"]["options"] == "UOM"
+    assert field_by_name["conversion_factor"]["fieldtype"] == "Float"
+
+    alloc_meta: dict[str, Any] = json.loads(
+        (
+            APP_ROOT
+            / "epower_erp"
+            / "doctype"
+            / "so_supply_allocation"
+            / "so_supply_allocation.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert alloc_meta["doctype"] == "DocType"
+    assert alloc_meta["name"] == "SO Supply Allocation"
+    assert alloc_meta["module"] == "Epower ERP"
+    alloc_fields = {f["fieldname"]: f for f in alloc_meta["fields"]}
+    assert alloc_fields["status"]["options"] == "已占用\n已释放"
+    assert alloc_fields["so_line_tracker"]["options"] == "SO Line Tracker"
 
     # Custom Chinese roles are granted via setup/install.py after Role creation
     assert [p["role"] for p in tracker_meta["permissions"]] == ["System Manager"]
