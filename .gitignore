@@ -17,6 +17,8 @@ node_modules/
 .next/
 out/
 .turbo/
+*.tsbuildinfo
+next-env.d.ts
 
 # Local runtime / RAG / DB / Docker state
 data/

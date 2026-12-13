@@ -29,10 +29,20 @@ def test_docker_compose_defines_erpnext_services_healthchecks_and_zh_locale() ->
         "queue-long",
         "scheduler",
         "frontend",
+        "ai-service",
+        "cockpit",
     }
     assert expected_services.issubset(services.keys())
 
-    for healthy_svc in ("db", "redis-cache", "redis-queue", "backend", "frontend"):
+    for healthy_svc in (
+        "db",
+        "redis-cache",
+        "redis-queue",
+        "backend",
+        "frontend",
+        "ai-service",
+        "cockpit",
+    ):
         assert "healthcheck" in services[healthy_svc]
 
     assert "ERPNEXT_DEFAULT_LANG" in services["create-site"]["environment"]

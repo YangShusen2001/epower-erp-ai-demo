@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+node_modules
+apps/cockpit/node_modules
+apps/cockpit/.next
+data
+.venv
+venv
+__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+logs

@@ -6,10 +6,26 @@
 
 **Status:** ready-for-agent
 
-- [ ] 搭建 FastAPI AI 服务与 Next.js 中文驾驶舱并通过 Docker Compose 接入同一网络，服务内定义干净的可插拔 `LLMProvider`（支持 DeepSeek / Gemini / OpenAI / 本地 Ollama 通过环境变量一键切换）、`ERPAdapter`、`ToolRegistry` 与 `KnowledgeRetriever` 接口，不引入 LangChain / LangGraph
-- [ ] 落地本地轻量嵌入式 RAG（`KnowledgeRetriever`），支持在驾驶舱导入、列出与测试检索非结构化工程知识库文档（工程 SOP、历史相似成品 BOM 案例、常见驳回经验），返回带来源标识的命中片段
-- [ ] 打通「非结构化 → 销售订单（SO）草案」转化：支持粘贴客户邮件/聊天文本或上传 `.txt`/`.csv`/`.xlsx` 文件，输出 Pydantic 强校验的结构化草案及缺失字段提示，人工核对修改并点击确认后经 `ERPAdapter` 在 ERPNext 创建正式 SO
-- [ ] 打通「工艺描述/待建 BOM 的 SO Line + 工程知识库 RAG → 物料清单（BOM）草案」转化：展示 RAG 引用的相似案例与工程规范依据，人工审查增删并确认后回写 ERPNext 草稿 BOM
-- [ ] 打通「供应商报价文本/表格（`.txt`/`.csv`/`.xlsx`）→ 单价录入草案」转化：自动匹配采购请购单（PR）缺口物料并标出与历史采购价的明显偏差，人工确认后写入 ERPNext 采购单价
-- [ ] 所有转化界面强制展示隐私提示（提示原文将发送给所选模型并支持切换本地 Ollama），绝不跳过人工确认自动落库；脱敏记录 AI 调用审计指标（入口、模型、耗时、校验结果与回退标记，不保存原始敏感报价或提示词原文）
-- [ ] 通过 FastAPI `TestClient`（注入 Fake `LLMProvider` 与内存 Fake `ERPAdapter`）零 Docker 跑通全部转化、RAG 检索、Schema 校验拦截与确认落库测试，并验证真实 `ERPAdapter` 写入时受 ERPNext 后端卡控约束
+- [x] 搭建 FastAPI AI 服务与 Next.js 中文驾驶舱并通过 Docker Compose 接入同一网络，服务内定义干净的可插拔 `LLMProvider`（支持 DeepSeek / Gemini / OpenAI / 本地 Ollama 通过环境变量一键切换）、`ERPAdapter`、`ToolRegistry` 与 `KnowledgeRetriever` 接口，不引入 LangChain / LangGraph
+- [x] 落地本地轻量嵌入式 RAG（`KnowledgeRetriever`），支持在驾驶舱导入、列出与测试检索非结构化工程知识库文档（工程 SOP、历史相似成品 BOM 案例、常见驳回经验），返回带来源标识的命中片段
+- [x] 打通「非结构化 → 销售订单（SO）草案」转化：支持粘贴客户邮件/聊天文本或上传 `.txt`/`.csv`/`.xlsx` 文件，输出 Pydantic 强校验的结构化草案及缺失字段提示，人工核对修改并点击确认后经 `ERPAdapter` 在 ERPNext 创建正式 SO
+- [x] 打通「工艺描述/待建 BOM 的 SO Line + 工程知识库 RAG → 物料清单（BOM）草案」转化：展示 RAG 引用的相似案例与工程规范依据，人工审查增删并确认后回写 ERPNext 草稿 BOM
+- [x] 打通「供应商报价文本/表格（`.txt`/`.csv`/`.xlsx`）→ 单价录入草案」转化：自动匹配采购请购单（PR）缺口物料并标出与历史采购价的明显偏差，人工确认后写入 ERPNext 采购单价
+- [x] 所有转化界面强制展示隐私提示（提示原文将发送给所选模型并支持切换本地 Ollama），绝不跳过人工确认自动落库；脱敏记录 AI 调用审计指标（入口、模型、耗时、校验结果与回退标记，不保存原始敏感报价或提示词原文）
+- [x] 通过 FastAPI `TestClient`（注入 Fake `LLMProvider` 与内存 Fake `ERPAdapter`）零 Docker 跑通全部转化、RAG 检索、Schema 校验拦截与确认落库测试，并验证真实 `ERPAdapter` 写入时受 ERPNext 后端卡控约束
+
+## Comments
+
+### 2026-12-13 Implementation & Verification
+- **AI Sidecar Service (`apps/ai_service/`)**:
+  - Implemented pluggable interfaces under `apps/ai_service/ai_service/interfaces/`: `LLMProvider` / `OpenAICompatibleLLMProvider` / `LLMProviderRouter` (`llm.py`), `ERPAdapter` / `ERPNextAdapter` (`erp.py`), `ToolRegistry` / `build_default_tool_registry` (`tools.py`), and `KnowledgeRetriever` / `SQLiteHybridKnowledgeRetriever` (`knowledge.py`, BM25 + TF-IDF cosine hybrid search over mixed CJK & hardware item-code tokens).
+  - Implemented `.txt` / `.md` / `.csv` / `.xlsx` parsing (`services/file_parser.py`), sanitized JSONL AI call metrics logging (`services/audit.py`), strict Pydantic schemas (`schemas/`), `ConversionService` (`services/conversions.py`), deterministic test doubles (`fakes.py`), and FastAPI routers/app (`routers/`, `app.py`, `main.py`). Zero LangChain/LangGraph dependencies.
+- **Simplified Chinese AI Cockpit (`apps/cockpit/`)**:
+  - Built Next.js 15 App Router UI with `/api/health` and `/api/ai/[...path]` proxy routes, `CockpitShell`, mandatory `PrivacyBanner` (with 1-click switch to local Ollama), `SOConversionPanel`, `BOMConversionPanel` (side-by-side RAG citation cards), `PricingConversionPanel` (PR shortage matching & historical price deviation badges), and `KnowledgePanel` (knowledge import/search/delete + sanitized audit metrics).
+- **Docker Compose & Tooling**:
+  - Added `docker/ai-service/Dockerfile`, `docker/cockpit/Dockerfile`, `.dockerignore`, and wired `ai-service`, `cockpit`, and `ai-rag-data` volume into `docker-compose.yml`. Updated `pyproject.toml`, `scripts/test.ps1`, and `scripts/test.sh` (LF preserved).
+- **Automated Verification (all run after final edit)**:
+  - `.\scripts\test.ps1 -Mode unit`: **42/42 pytest tests passed**, `mypy` **0 issues in 86 source files**, `ruff` **All checks passed**.
+  - `apps/cockpit`: `npx tsc --noEmit` and `npm run build` exited **0**.
+  - `docker compose ps`: `backend`, `frontend`, `ai-service`, and `cockpit` all `healthy`; HTTP smoke checks passed (`http://127.0.0.1:8100/health`, `http://127.0.0.1:3000/api/health`, `http://127.0.0.1:3000/api/ai/api/v1/config/providers`, `http://127.0.0.1:3000/`, `http://127.0.0.1:8080/api/method/ping`).
+  - `ERPNEXT_LIVE_TEST=1 pytest -v tests/integration/test_real_erp_adapter_gates.py`: **1/1 passed**, verifying real `ERPNextAdapter` SO submission + `SO Line Tracker` creation, draft BOM creation, unauthorized role `403` rejection, pre-R&D BOM approval gate rejection, and pre-PR pricing gate rejection.

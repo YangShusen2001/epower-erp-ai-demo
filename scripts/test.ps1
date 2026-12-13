@@ -11,11 +11,11 @@ function Run-UnitTests {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> Running mypy typecheck..." -ForegroundColor Cyan
-    mypy apps/epower_erp/epower_erp tests/unit
+    mypy apps/epower_erp/epower_erp apps/ai_service/ai_service tests/unit
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> Running ruff lint..." -ForegroundColor Cyan
-    ruff check apps/epower_erp tests
+    ruff check apps/epower_erp apps/ai_service tests
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

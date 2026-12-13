@@ -8,9 +8,9 @@ run_unit() {
   echo "==> Running local Python 3.12 unit tests (zero-container)..."
   pytest -v
   echo "==> Running mypy typecheck..."
-  mypy apps/epower_erp/epower_erp tests/unit
+  mypy apps/epower_erp/epower_erp apps/ai_service/ai_service tests/unit
   echo "==> Running ruff lint..."
-  ruff check apps/epower_erp tests
+  ruff check apps/epower_erp apps/ai_service tests
 }
 
 run_container() {

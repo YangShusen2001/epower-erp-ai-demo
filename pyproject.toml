@@ -1,5 +1,5 @@
 [tool.pytest.ini_options]
-pythonpath = ["apps/epower_erp"]
+pythonpath = ["apps/epower_erp", "apps/ai_service"]
 testpaths = ["tests/unit"]
 
 [tool.mypy]
@@ -9,7 +9,7 @@ disallow_untyped_defs = true
 strict_equality = true
 
 [[tool.mypy.overrides]]
-module = ["frappe", "frappe.*", "erpnext", "erpnext.*", "yaml"]
+module = ["frappe", "frappe.*", "erpnext", "erpnext.*", "yaml", "openpyxl", "openpyxl.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
