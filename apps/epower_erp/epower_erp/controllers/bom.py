@@ -8,8 +8,14 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
-from epower_erp.controllers.common import apply_tracker_transition, resolve_actor_role
+from epower_erp.controllers.common import (
+    append_bom_review_log,
+    apply_tracker_transition,
+    publish_tracker_update,
+    resolve_actor_role,
+)
 from epower_erp.rules.bom_review import (
+    BOM_ACTION_APPROVE,
     BOM_APPROVED,
     BOM_DRAFT,
     BOM_REJECTED,
@@ -20,6 +26,7 @@ from epower_erp.rules.bom_review import (
     compute_bom_version_diff,
     validate_bom_approval_prerequisites,
     validate_bom_approver,
+    validate_bom_not_rejected,
     validate_bom_submit_for_review,
 )
 from epower_erp.rules.rbac import BUSINESS_ROLES
@@ -129,6 +136,7 @@ def on_bom_before_submit(doc: Any, method: str | None = None) -> None:
 
     tracker = frappe.get_doc("SO Line Tracker", tracker_name)
     try:
+        validate_bom_not_rejected(str(doc.get("epower_bom_review_status") or ""))
         validate_bom_approval_prerequisites(
             spec_status=str(tracker.get("spec_confirm_status") or ""),
             sample_status=str(tracker.get("sample_confirm_status") or ""),
@@ -168,17 +176,16 @@ def on_bom_submit(doc: Any, method: str | None = None) -> None:
     apply_tracker_transition(tracker, updates, history)
 
     snapshots = bom_items_to_snapshots(doc)
-    tracker.append(
-        "bom_review_logs",
-        {
-            "bom_name": doc.name,
-            "revision_no": int(doc.get("epower_revision_no") or 1),
-            "action": "审核通过",
-            "actor": user,
-            "action_time": now,
-            "reason_or_note": str(doc.get("epower_revision_note") or "审核通过"),
-            "diff_summary": compute_diff_summary_against_previous(doc),
-            "items_snapshot_json": serialize_snapshots_json(snapshots),
-        },
+    append_bom_review_log(
+        tracker,
+        bom_name=doc.name,
+        revision_no=int(doc.get("epower_revision_no") or 1),
+        action=BOM_ACTION_APPROVE,
+        actor=user,
+        action_time=now,
+        reason_or_note=str(doc.get("epower_revision_note") or BOM_ACTION_APPROVE),
+        diff_summary=compute_diff_summary_against_previous(doc),
+        items_snapshot_json=serialize_snapshots_json(snapshots),
     )
     tracker.save(ignore_permissions=True)
+    publish_tracker_update(tracker.name)

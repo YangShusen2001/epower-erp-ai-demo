@@ -5,15 +5,18 @@ from datetime import datetime
 import pytest
 from epower_erp.rules.bom_review import (
     BOM_APPROVED,
+    BOM_PENDING_REVIEW,
     BOM_REJECTED,
     BOMItemSnapshot,
     build_bom_approved_tracker_update,
     build_bom_rejected_tracker_update,
+    build_bom_submitted_tracker_update,
     can_draft_bom,
     can_review_bom,
     compute_bom_version_diff,
     validate_bom_approval_prerequisites,
     validate_bom_approver,
+    validate_bom_not_rejected,
     validate_bom_submit_for_review,
 )
 from epower_erp.rules.rd_workflow import RELEASE_APPROVED, RELEASE_PENDING
@@ -21,6 +24,7 @@ from epower_erp.rules.so_tracking import (
     CONFIRM_APPROVED,
     CONFIRM_PENDING,
     STAGE_CANCELLED,
+    STAGE_PARALLEL_RD,
     STAGE_PENDING_BOM,
     STAGE_PENDING_PR,
 )
@@ -152,3 +156,31 @@ def test_bom_approve_and_reject_tracker_transitions() -> None:
     assert app_updates["active_bom"] == "BOM-FG-01-002"
     assert app_updates["current_owner_roles"] == "计划员"
     assert app_hist.to_stage == STAGE_PENDING_PR
+
+    # Rejecting or submitting an early BOM before release must not jump past R&D confirmation
+    early_sub, _ = build_bom_submitted_tracker_update(
+        current_stage=STAGE_PARALLEL_RD,
+        bom_name="BOM-FG-01-001",
+        revision_no=1,
+        diff_summary="初版提交",
+        actor="struct@epower.local",
+        actor_role="结构工程师",
+        now=now,
+    )
+    assert early_sub["bom_review_status"] == BOM_PENDING_REVIEW
+    assert "current_owner_roles" not in early_sub
+
+    early_rej, _ = build_bom_rejected_tracker_update(
+        current_stage=STAGE_PARALLEL_RD,
+        rejected_bom="BOM-FG-01-001",
+        next_draft_bom="BOM-FG-01-002",
+        reject_reason="提前评审驳回",
+        actor="lead@epower.local",
+        actor_role="研发主管",
+        now=now,
+    )
+    assert early_rej["current_stage"] == STAGE_PARALLEL_RD
+    assert "current_owner_roles" not in early_rej
+
+    with pytest.raises(ValueError, match="已驳回"):
+        validate_bom_not_rejected(BOM_REJECTED)

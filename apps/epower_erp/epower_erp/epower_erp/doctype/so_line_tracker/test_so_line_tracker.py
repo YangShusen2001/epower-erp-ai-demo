@@ -638,6 +638,10 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         v1_doc = frappe.get_doc("BOM", bom_v1)
         self.assertEqual(v1_doc.epower_bom_review_status, BOM_REJECTED)
 
+        # Obsolete rejected BOM v1 cannot be approved directly
+        with self.assertRaises(frappe.ValidationError):
+            approve_bom(bom_v1)
+
         # Historical rejected BOM cannot be edited directly
         frappe.set_user(TEST_USERS["结构工程师"])
         v1_doc.epower_revision_note = "非法修改历史版本"
@@ -674,6 +678,11 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         app_res = approve_bom(bom_v2)
         self.assertEqual(app_res["docstatus"], 1)
         self.assertEqual(app_res["review_status"], BOM_APPROVED)
+
+        # Post-BOM stage cannot be rewound via material release/return
+        frappe.set_user(TEST_USERS["工程文员"])
+        with self.assertRaises(frappe.ValidationError):
+            return_material_release(t1, reason="越界退回", target="both")
 
         detail = get_so_line_tracker_detail(t1)
         self.assertEqual(detail["current_stage"], STAGE_PENDING_PR)

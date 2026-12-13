@@ -66,15 +66,6 @@ function openBomDiffModal(bomName) {
 		callback(r) {
 			const data = r.message || {};
 			const esc = frappe.utils.escape_html;
-			const addedRows = (data.added || [])
-				.map((x) => `<tr><td><span class="indicator-pill green">新增</span></td><td>${esc(x.item_code)}</td><td>${esc(x.item_name)}</td><td>${x.qty} ${esc(x.uom || "")}</td></tr>`)
-				.join("");
-			const removedRows = (data.removed || [])
-				.map((x) => `<tr><td><span class="indicator-pill red">删除</span></td><td>${esc(x.item_code)}</td><td>${esc(x.item_name)}</td><td>${x.qty} ${esc(x.uom || "")}</td></tr>`)
-				.join("");
-			const changedRows = (data.changed || [])
-				.map((x) => `<tr><td><span class="indicator-pill orange">单耗变化</span></td><td>${esc(x.item_code)}</td><td>${esc(x.item_name)}</td><td>${x.old_qty} → ${x.new_qty} (${x.delta > 0 ? "+" : ""}${x.delta}) ${esc(x.uom || "")}</td></tr>`)
-				.join("");
 			const html = `
 				<div class="mb-3">
 					<div><b>当前版本：</b>${esc(data.current_bom || "")}（V${data.revision_no || 1} / ${esc(data.review_status || "")}）</div>
@@ -83,10 +74,7 @@ function openBomDiffModal(bomName) {
 					${data.revision_note ? `<div><b>修订改动说明：</b>${esc(data.revision_note)}</div>` : ""}
 					<div><b>差异摘要：</b>${esc(data.summary || "")}</div>
 				</div>
-				<table class="table table-bordered table-sm">
-					<thead><tr><th>变更类型</th><th>物料编码</th><th>物料名称</th><th>数量变化</th></tr></thead>
-					<tbody>${addedRows || removedRows || changedRows ? addedRows + removedRows + changedRows : '<tr><td colspan="4" class="text-muted text-center">与上一版本明细无差异</td></tr>'}</tbody>
-				</table>
+				${epower_erp.render_bom_diff_table(data)}
 			`;
 			frappe.msgprint({ title: __("BOM 版本差异对比"), message: html, wide: true });
 		},
@@ -119,6 +107,17 @@ function renderParallelStatusBoard(frm) {
 }
 
 frappe.ui.form.on("SO Line Tracker", {
+	onload(frm) {
+		if (!frm._epower_realtime_bound) {
+			frm._epower_realtime_bound = true;
+			frappe.realtime.on("epower_tracker_updated", (data) => {
+				if (data && data.tracker === frm.doc.name && !frm.is_dirty()) {
+					frm.reload_doc();
+				}
+			});
+		}
+	},
+
 	refresh(frm) {
 		if (!frappe.user.has_role("System Manager")) {
 			frm.disable_save();
@@ -146,7 +145,8 @@ frappe.ui.form.on("SO Line Tracker", {
 			frm.add_custom_button(__("提交样板确认"), () => openConfirmationDialog(frm, "sample"), __("研发与放行"));
 		}
 
-		if ((isAdmin || frappe.user.has_role("工程文员")) && frm.doc.current_stage !== "已取消") {
+		const canReleaseStage = ["并行研发确认", "待物料放行"].includes(frm.doc.current_stage);
+		if ((isAdmin || frappe.user.has_role("工程文员")) && canReleaseStage) {
 			frm.add_custom_button(
 				__("执行物料放行"),
 				() => {

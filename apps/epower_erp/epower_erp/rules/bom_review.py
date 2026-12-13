@@ -10,8 +10,10 @@ from epower_erp.rules.rd_workflow import RELEASE_APPROVED
 from epower_erp.rules.so_tracking import (
     CONFIRM_APPROVED,
     STAGE_CANCELLED,
+    STAGE_PARALLEL_RD,
     STAGE_PENDING_BOM,
     STAGE_PENDING_PR,
+    STAGE_PENDING_RELEASE,
     HistoryEntrySpec,
 )
 
@@ -19,6 +21,10 @@ BOM_DRAFT = "草稿"
 BOM_PENDING_REVIEW = "待审核"
 BOM_APPROVED = "已通过"
 BOM_REJECTED = "已驳回"
+
+BOM_ACTION_SUBMIT = "提交审核"
+BOM_ACTION_REJECT = "驳回"
+BOM_ACTION_APPROVE = "审核通过"
 
 BOM_DRAFT_ROLES: frozenset[str] = frozenset({"结构工程师"}) | ADMIN_ROLES
 BOM_REVIEW_ROLES: frozenset[str] = frozenset({"研发主管"}) | ADMIN_ROLES
@@ -107,6 +113,12 @@ def validate_bom_approval_prerequisites(
 
     if unmet:
         raise ValueError("无法审核通过物料清单（BOM）：" + "、".join(unmet))
+
+
+def validate_bom_not_rejected(review_status: str) -> None:
+    """Block approving or submitting an already-rejected historical BOM revision."""
+    if review_status == BOM_REJECTED:
+        raise ValueError("已驳回的历史物料清单（BOM）版本不可审核通过，请审核最新修订版本")
 
 
 def validate_bom_submit_for_review(
@@ -205,6 +217,40 @@ def compute_bom_version_diff(
     )
 
 
+def build_bom_submitted_tracker_update(
+    *,
+    current_stage: str,
+    bom_name: str,
+    revision_no: int,
+    diff_summary: str,
+    actor: str,
+    actor_role: str,
+    now: datetime,
+) -> tuple[dict[str, Any], HistoryEntrySpec]:
+    """Return SO Line Tracker updates and history row when a BOM is submitted for review."""
+    updates: dict[str, Any] = {
+        "active_bom": bom_name,
+        "bom_review_status": BOM_PENDING_REVIEW,
+    }
+    if current_stage not in (STAGE_PARALLEL_RD, STAGE_PENDING_RELEASE):
+        updates.update(
+            {
+                "current_owner_roles": "研发主管",
+                "blocking_reason": f"BOM {bom_name}（第 {revision_no} 版）待研发主管审核",
+            }
+        )
+    history = HistoryEntrySpec(
+        event_time=now,
+        event_type="提交BOM审核",
+        from_stage=current_stage,
+        to_stage=current_stage,
+        actor=actor,
+        actor_role=actor_role,
+        note=f"提交 {bom_name}（V{revision_no}）审核；{diff_summary}",
+    )
+    return updates, history
+
+
 def build_bom_rejected_tracker_update(
     *,
     current_stage: str,
@@ -220,19 +266,26 @@ def build_bom_rejected_tracker_update(
     if not cleaned_reason:
         raise ValueError("驳回物料清单（BOM）必须填写驳回原因")
 
+    pre_release = current_stage in (STAGE_PARALLEL_RD, STAGE_PENDING_RELEASE)
+    target_stage = current_stage if pre_release else STAGE_PENDING_BOM
     updates: dict[str, Any] = {
-        "current_stage": STAGE_PENDING_BOM,
+        "current_stage": target_stage,
         "bom_review_status": BOM_REJECTED,
         "active_bom": next_draft_bom,
-        "blocking_reason": f"BOM 审核驳回：{cleaned_reason}",
-        "current_owner_roles": "结构工程师",
-        "stage_entered_at": now,
     }
+    if not pre_release:
+        updates.update(
+            {
+                "blocking_reason": f"BOM 审核驳回：{cleaned_reason}",
+                "current_owner_roles": "结构工程师",
+                "stage_entered_at": now,
+            }
+        )
     history = HistoryEntrySpec(
         event_time=now,
         event_type="BOM审核驳回",
         from_stage=current_stage,
-        to_stage=STAGE_PENDING_BOM,
+        to_stage=target_stage,
         actor=actor,
         actor_role=actor_role,
         note=f"驳回 {rejected_bom}，生成修订草稿 {next_draft_bom}；原因：{cleaned_reason}",

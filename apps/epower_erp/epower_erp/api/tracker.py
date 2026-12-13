@@ -5,6 +5,7 @@ from typing import Any
 import frappe
 from frappe import _
 
+from epower_erp.controllers.common import get_tracker_or_throw
 from epower_erp.rules.rbac import can_access_tracker_view
 from epower_erp.rules.so_tracking import build_tracker_view_payload
 
@@ -120,13 +121,7 @@ def list_so_line_trackers(
 def get_so_line_tracker_detail(tracker_name: str) -> dict[str, Any]:
     """Return full tracking details for a single SO Line Tracker record."""
     user, roles = _require_tracker_access()
-    if not frappe.db.exists("SO Line Tracker", tracker_name):
-        frappe.throw(
-            _("未找到销售订单行追踪记录: {0}").format(tracker_name),
-            frappe.DoesNotExistError,
-        )
-
-    tracker_doc = frappe.get_doc("SO Line Tracker", tracker_name)
+    tracker_doc = get_tracker_or_throw(tracker_name)
     tracker_dict = {field: tracker_doc.get(field) for field in TRACKER_FIELDS}
     history_rows = [_row_to_history_dict(row) for row in (tracker_doc.get("history") or [])]
     payload = build_tracker_view_payload(

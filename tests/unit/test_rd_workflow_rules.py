@@ -144,3 +144,24 @@ def test_material_release_gate_and_return_to_rd() -> None:
     assert ret_updates["current_owner_roles"] == "研发项目"
     assert "样板表面氧化照片不清晰" in ret_updates["blocking_reason"]
     assert ret_hist.to_stage == STAGE_PARALLEL_RD
+
+    with pytest.raises(ValueError, match="不可重复执行物料放行"):
+        apply_material_release_approval(
+            current_stage=STAGE_PENDING_BOM,
+            spec_status=CONFIRM_APPROVED,
+            sample_status=CONFIRM_APPROVED,
+            note="",
+            actor="clerk@epower.local",
+            actor_role="工程文员",
+            now=now,
+        )
+
+    with pytest.raises(ValueError, match="已进入下游阶段"):
+        apply_material_release_return(
+            current_stage=STAGE_PENDING_BOM,
+            reason="尝试越界退回",
+            target="both",
+            actor="clerk@epower.local",
+            actor_role="工程文员",
+            now=now,
+        )

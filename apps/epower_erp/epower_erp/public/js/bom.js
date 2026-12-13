@@ -55,16 +55,6 @@ function renderBomTrackerBannerAndDiff(frm) {
 			args: { bom_name: frm.doc.name },
 			callback(r) {
 				const data = r.message || {};
-				const addedRows = (data.added || [])
-					.map((x) => `<tr><td><span class="indicator-pill green">新增</span></td><td>${esc(x.item_code)}</td><td>${esc(x.item_name)}</td><td>${x.qty} ${esc(x.uom || "")}</td></tr>`)
-					.join("");
-				const removedRows = (data.removed || [])
-					.map((x) => `<tr><td><span class="indicator-pill red">删除</span></td><td>${esc(x.item_code)}</td><td>${esc(x.item_name)}</td><td>${x.qty} ${esc(x.uom || "")}</td></tr>`)
-					.join("");
-				const changedRows = (data.changed || [])
-					.map((x) => `<tr><td><span class="indicator-pill orange">单耗变化</span></td><td>${esc(x.item_code)}</td><td>${esc(x.item_name)}</td><td>${x.old_qty} → ${x.new_qty} (${x.delta > 0 ? "+" : ""}${x.delta}) ${esc(x.uom || "")}</td></tr>`)
-					.join("");
-
 				$panel.find(".epower-bom-diff-slot").html(
 					`<div class="frappe-card p-3 border">
 						<div class="font-weight-bold mb-1">${__("BOM 新旧版本差异对比")}</div>
@@ -73,10 +63,7 @@ function renderBomTrackerBannerAndDiff(frm) {
 							<b>差异摘要：</b>${esc(data.summary || "")}
 							${data.revision_note ? ` | <b>改动说明：</b>${esc(data.revision_note)}` : ""}
 						</div>
-						<table class="table table-bordered table-sm mb-0">
-							<thead><tr><th>变更类型</th><th>物料编码</th><th>物料名称</th><th>数量变化</th></tr></thead>
-							<tbody>${addedRows || removedRows || changedRows ? addedRows + removedRows + changedRows : '<tr><td colspan="4" class="text-muted text-center">与上一版本明细无差异</td></tr>'}</tbody>
-						</table>
+						${epower_erp.render_bom_diff_table(data)}
 					</div>`
 				);
 			},

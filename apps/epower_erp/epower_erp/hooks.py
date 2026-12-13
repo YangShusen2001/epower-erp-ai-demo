@@ -14,7 +14,8 @@ after_migrate = "epower_erp.setup.install.after_migrate"
 
 doctype_js = {
     "Sales Order": "public/js/sales_order.js",
-    "BOM": "public/js/bom.js",
+    "BOM": ["public/js/bom_diff.js", "public/js/bom.js"],
+    "SO Line Tracker": "public/js/bom_diff.js",
 }
 
 doc_events = {

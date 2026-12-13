@@ -13,34 +13,34 @@ from epower_erp.controllers.bom import (
     compute_diff_summary_against_previous,
     serialize_snapshots_json,
 )
-from epower_erp.controllers.common import apply_tracker_transition, resolve_actor_role
+from epower_erp.controllers.common import (
+    append_bom_review_log,
+    apply_tracker_transition,
+    get_tracker_or_throw,
+    publish_tracker_update,
+    resolve_actor_role,
+)
 from epower_erp.rules.bom_review import (
+    BOM_ACTION_REJECT,
+    BOM_ACTION_SUBMIT,
     BOM_DRAFT,
     BOM_PENDING_REVIEW,
     BOM_REJECTED,
     build_bom_rejected_tracker_update,
+    build_bom_submitted_tracker_update,
     can_draft_bom,
     can_review_bom,
     compute_bom_version_diff,
+    validate_bom_not_rejected,
     validate_bom_submit_for_review,
 )
 from epower_erp.rules.rbac import can_access_tracker_view
-from epower_erp.rules.so_tracking import HistoryEntrySpec
 
 
 def _get_bom_or_throw(bom_name: str) -> Any:
     if not frappe.db.exists("BOM", bom_name):
         frappe.throw(_("未找到物料清单（BOM）: {0}").format(bom_name), frappe.DoesNotExistError)
     return frappe.get_doc("BOM", bom_name)
-
-
-def _get_tracker_or_throw(tracker_name: str) -> Any:
-    if not frappe.db.exists("SO Line Tracker", tracker_name):
-        frappe.throw(
-            _("未找到销售订单行追踪记录: {0}").format(tracker_name),
-            frappe.DoesNotExistError,
-        )
-    return frappe.get_doc("SO Line Tracker", tracker_name)
 
 
 def _parse_items_arg(items: str | list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -75,7 +75,7 @@ def create_bom_draft_for_tracker(
     if not can_draft_bom(roles, user=user):
         frappe.throw(_("仅结构工程师或管理员可起草物料清单（BOM）"), frappe.PermissionError)
 
-    tracker = _get_tracker_or_throw(tracker_name)
+    tracker = get_tracker_or_throw(tracker_name)
     parsed_items = _parse_items_arg(items)
     if not parsed_items:
         frappe.throw(_("起草物料清单（BOM）至少需要一条子物料明细"), frappe.ValidationError)
@@ -156,38 +156,29 @@ def submit_bom_for_review(bom_name: str, revision_note: str = "") -> dict[str, A
     if tracker_name and frappe.db.exists("SO Line Tracker", tracker_name):
         tracker = frappe.get_doc("SO Line Tracker", tracker_name)
         actor_role = resolve_actor_role(user, preferred_role="结构工程师")
-        tracker.active_bom = bom.name
-        tracker.bom_review_status = BOM_PENDING_REVIEW
-        tracker.current_owner_roles = "研发主管"
-        tracker.blocking_reason = f"BOM {bom.name}（第 {revision_no} 版）待研发主管审核"
-        tracker.append(
-            "bom_review_logs",
-            {
-                "bom_name": bom.name,
-                "revision_no": revision_no,
-                "action": "提交审核",
-                "actor": user,
-                "action_time": now,
-                "reason_or_note": effective_note or "初版提交审核",
-                "diff_summary": diff_summary,
-                "items_snapshot_json": serialize_snapshots_json(snapshots),
-            },
+        updates, history = build_bom_submitted_tracker_update(
+            current_stage=str(tracker.get("current_stage") or ""),
+            bom_name=bom.name,
+            revision_no=revision_no,
+            diff_summary=diff_summary,
+            actor=user,
+            actor_role=actor_role,
+            now=now,
         )
-        tracker.append(
-            "history",
-            asdict(
-                HistoryEntrySpec(
-                    event_time=now,
-                    event_type="提交BOM审核",
-                    from_stage=str(tracker.get("current_stage") or ""),
-                    to_stage=str(tracker.get("current_stage") or ""),
-                    actor=user,
-                    actor_role=actor_role,
-                    note=f"提交 {bom.name}（V{revision_no}）审核；{diff_summary}",
-                )
-            ),
+        apply_tracker_transition(tracker, updates, history)
+        append_bom_review_log(
+            tracker,
+            bom_name=bom.name,
+            revision_no=revision_no,
+            action=BOM_ACTION_SUBMIT,
+            actor=user,
+            action_time=now,
+            reason_or_note=effective_note or "初版提交审核",
+            diff_summary=diff_summary,
+            items_snapshot_json=serialize_snapshots_json(snapshots),
         )
         tracker.save(ignore_permissions=True)
+        publish_tracker_update(tracker.name)
 
     return {
         "bom_name": bom.name,
@@ -206,6 +197,10 @@ def approve_bom(bom_name: str) -> dict[str, Any]:
         frappe.throw(_("仅研发主管或管理员可审核通过物料清单（BOM）"), frappe.PermissionError)
 
     bom = _get_bom_or_throw(bom_name)
+    try:
+        validate_bom_not_rejected(str(bom.get("epower_bom_review_status") or ""))
+    except ValueError as exc:
+        frappe.throw(_(str(exc)), frappe.ValidationError)
     bom.submit()
     return {
         "bom_name": bom.name,
@@ -291,20 +286,19 @@ def reject_bom(bom_name: str, reject_reason: str) -> dict[str, Any]:
             now=now,
         )
         apply_tracker_transition(tracker, updates, history)
-        tracker.append(
-            "bom_review_logs",
-            {
-                "bom_name": bom.name,
-                "revision_no": old_rev,
-                "action": "驳回",
-                "actor": user,
-                "action_time": now,
-                "reason_or_note": cleaned_reason,
-                "diff_summary": diff_summary,
-                "items_snapshot_json": serialize_snapshots_json(snapshots),
-            },
+        append_bom_review_log(
+            tracker,
+            bom_name=bom.name,
+            revision_no=old_rev,
+            action=BOM_ACTION_REJECT,
+            actor=user,
+            action_time=now,
+            reason_or_note=cleaned_reason,
+            diff_summary=diff_summary,
+            items_snapshot_json=serialize_snapshots_json(snapshots),
         )
         tracker.save(ignore_permissions=True)
+        publish_tracker_update(tracker.name)
 
     return {
         "rejected_bom": bom.name,
@@ -315,10 +309,7 @@ def reject_bom(bom_name: str, reject_reason: str) -> dict[str, Any]:
 
 
 @frappe.whitelist()
-def get_bom_version_diff(
-    bom_name: str,
-    previous_bom_name: str | None = None,
-) -> dict[str, Any]:
+def get_bom_version_diff(bom_name: str) -> dict[str, Any]:
     """Return structured added/removed/qty-changed comparison vs previous BOM version."""
     user = frappe.session.user or "Guest"
     roles = frappe.get_roles(user)
@@ -326,7 +317,7 @@ def get_bom_version_diff(
         frappe.throw(_("无权查看物料清单（BOM）版本差异"), frappe.PermissionError)
 
     curr_bom = _get_bom_or_throw(bom_name)
-    prev_name = previous_bom_name or curr_bom.get("epower_previous_bom") or ""
+    prev_name = curr_bom.get("epower_previous_bom") or ""
     curr_snapshots = bom_items_to_snapshots(curr_bom)
     prev_snapshots = (
         bom_items_to_snapshots(_get_bom_or_throw(prev_name))

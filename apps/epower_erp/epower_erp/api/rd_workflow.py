@@ -7,7 +7,12 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
-from epower_erp.controllers.common import apply_tracker_transition, resolve_actor_role
+from epower_erp.controllers.common import (
+    apply_tracker_transition,
+    get_tracker_or_throw,
+    publish_tracker_update,
+    resolve_actor_role,
+)
 from epower_erp.rules.rbac import ADMIN_ROLES, has_any_role
 from epower_erp.rules.rd_workflow import (
     apply_material_release_approval,
@@ -22,15 +27,6 @@ from epower_erp.rules.rd_workflow import (
 ATTACHMENT_UPLOAD_ROLES: frozenset[str] = (
     frozenset({"研发工程", "研发项目", "工程文员", "结构工程师", "研发主管"}) | ADMIN_ROLES
 )
-
-
-def _get_tracker_or_throw(tracker_name: str) -> Any:
-    if not frappe.db.exists("SO Line Tracker", tracker_name):
-        frappe.throw(
-            _("未找到销售订单行追踪记录: {0}").format(tracker_name),
-            frappe.DoesNotExistError,
-        )
-    return frappe.get_doc("SO Line Tracker", tracker_name)
 
 
 def _save_native_attachment(
@@ -91,7 +87,7 @@ def _submit_confirmation(
         preferred_role = "研发项目"
         prefix = "样板"
 
-    tracker = _get_tracker_or_throw(tracker_name)
+    tracker = get_tracker_or_throw(tracker_name)
     now = now_datetime()
     actor_role = resolve_actor_role(user, preferred_role=preferred_role)
 
@@ -120,6 +116,7 @@ def _submit_confirmation(
 
     apply_tracker_transition(tracker, updates, history)
     tracker.save(ignore_permissions=True)
+    publish_tracker_update(tracker.name)
     return {
         "tracker": tracker.name,
         "current_stage": tracker.current_stage,
@@ -178,13 +175,15 @@ def upload_tracker_attachment(
     if not has_any_role(roles, ATTACHMENT_UPLOAD_ROLES, user=user):
         frappe.throw(_("无权为该销售订单行上传工程附件"), frappe.PermissionError)
 
-    tracker = _get_tracker_or_throw(tracker_name)
-    return _save_native_attachment(
+    tracker = get_tracker_or_throw(tracker_name)
+    attachment = _save_native_attachment(
         tracker_name=tracker.name,
         filename=filename,
         content_base64=content_base64,
         prefix=category.strip(),
     )
+    publish_tracker_update(tracker.name)
+    return attachment
 
 
 @frappe.whitelist()
@@ -195,7 +194,7 @@ def approve_material_release(tracker_name: str, note: str = "") -> dict[str, Any
     if not can_manage_material_release(roles, user=user):
         frappe.throw(_("仅工程文员或管理员可执行物料放行"), frappe.PermissionError)
 
-    tracker = _get_tracker_or_throw(tracker_name)
+    tracker = get_tracker_or_throw(tracker_name)
     now = now_datetime()
     actor_role = resolve_actor_role(user, preferred_role="工程文员")
 
@@ -214,6 +213,7 @@ def approve_material_release(tracker_name: str, note: str = "") -> dict[str, Any
 
     apply_tracker_transition(tracker, updates, history)
     tracker.save(ignore_permissions=True)
+    publish_tracker_update(tracker.name)
     return {
         "tracker": tracker.name,
         "current_stage": tracker.current_stage,
@@ -234,7 +234,7 @@ def return_material_release(
     if not can_manage_material_release(roles, user=user):
         frappe.throw(_("仅工程文员或管理员可退回物料放行"), frappe.PermissionError)
 
-    tracker = _get_tracker_or_throw(tracker_name)
+    tracker = get_tracker_or_throw(tracker_name)
     now = now_datetime()
     actor_role = resolve_actor_role(user, preferred_role="工程文员")
 
@@ -252,6 +252,7 @@ def return_material_release(
 
     apply_tracker_transition(tracker, updates, history)
     tracker.save(ignore_permissions=True)
+    publish_tracker_update(tracker.name)
     return {
         "tracker": tracker.name,
         "current_stage": tracker.current_stage,
