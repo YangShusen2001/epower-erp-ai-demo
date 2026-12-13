@@ -137,6 +137,7 @@ class InMemoryERPAdapter:
                         "active_bom": "BOM-FG-HINGE-02-001",
                         "bom_review_status": "已通过",
                         "material_request": "MAT-MR-2026-0002",
+                    "currency": "CNY",
                         "pricing_status": "待录价",
                     },
                 ]
@@ -152,6 +153,7 @@ class InMemoryERPAdapter:
                     "current_stage": "待录入采购单价",
                     "pricing_status": "待录价",
                     "material_request": "MAT-MR-2026-0002",
+                    "currency": "CNY",
                     "items": [
                         {
                             "material_request_item": "MRI-001",
@@ -162,11 +164,13 @@ class InMemoryERPAdapter:
                             "historical_prices": [
                                 {
                                     "source": "历史采购订单",
+                                    "currency": "CNY",
                                     "rate": 25.0,
                                     "supplier": "华南金属供应商",
                                 },
                                 {
                                     "source": "采购价目表",
+                                    "currency": "CNY",
                                     "rate": 24.0,
                                     "supplier": "华南金属供应商",
                                 },
@@ -181,6 +185,7 @@ class InMemoryERPAdapter:
                             "historical_prices": [
                                 {
                                     "source": "历史采购订单",
+                                    "currency": "CNY",
                                     "rate": 0.5,
                                     "supplier": "华东紧固件供应商",
                                 }

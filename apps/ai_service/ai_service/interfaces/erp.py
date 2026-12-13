@@ -64,6 +64,7 @@ class BOMDraftCreatedResult(BaseModel):
 
 
 class PricingConfirmItemInput(BaseModel):
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
     material_request_item: str | None = None
     item_code: str
     supplier: str
@@ -585,6 +586,7 @@ class ERPNextAdapter:
                             "item_code": item.item_code,
                             "supplier": item.supplier,
                             "unit_price": item.unit_price,
+                            "currency": item.currency,
                         }
                         for item in items
                     ],

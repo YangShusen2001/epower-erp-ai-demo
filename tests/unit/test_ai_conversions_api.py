@@ -295,6 +295,7 @@ def test_pricing_conversion_deviation_and_sanitized_audit(tmp_path: Path) -> Non
     assert lines_by_code["RM-SCREW-M4"]["deviation_level"] == "normal"
     assert len(erp.recorded_prices) == 0
 
+    assert body["draft"]["target_currency"] == "CNY"
     # Confirm writes back to PR workbench
     confirm_resp = client.post(
         "/api/v1/conversions/pricing/confirm",
@@ -306,12 +307,14 @@ def test_pricing_conversion_deviation_and_sanitized_audit(tmp_path: Path) -> Non
                     "item_code": "RM-STEEL-304",
                     "supplier": "华南金属供应商",
                     "unit_price": 32.5,
+                    "currency": "CNY",
                 },
                 {
                     "material_request_item": "MRI-002",
                     "item_code": "RM-SCREW-M4",
                     "supplier": "华东紧固件供应商",
                     "unit_price": 0.52,
+                    "currency": "CNY",
                 },
             ],
         },
@@ -321,6 +324,7 @@ def test_pricing_conversion_deviation_and_sanitized_audit(tmp_path: Path) -> Non
     assert confirm_data["is_ready"] is True
     assert confirm_data["current_stage"] == "待执行采购"
     assert len(erp.recorded_prices) == 1
+    assert erp.recorded_prices[0]["items"][0]["currency"] == "CNY"
 
     # Verify audit endpoint & disk log never store raw sensitive quote text or unit prices
     metrics_resp = client.get("/api/v1/audit/metrics")
@@ -406,6 +410,10 @@ def test_real_erpnext_adapter_http_contract_and_error_decoding() -> None:
                 "auth": request.headers.get("Authorization"),
             }
         )
+        if request.url.path.endswith(".record_pr_item_pricing"):
+            data = json.loads(request.content)
+            assert json.loads(data["items"])[0]["currency"] == "EUR"
+            return httpx.Response(200, json={"message": {"material_request": "MR-1"}})
         if request.url.path == "/api/resource/Company":
             return httpx.Response(200, json={"data": [{"name": "Epower Mfg"}]})
         if request.url.path == "/api/resource/Warehouse":
@@ -438,6 +446,12 @@ def test_real_erpnext_adapter_http_contract_and_error_decoding() -> None:
         transport=httpx.MockTransport(handler),
     )
 
+    from ai_service.interfaces.erp import PricingConfirmItemInput
+
+    adapter.record_pr_item_pricing(
+        "TRK-0099",
+        [PricingConfirmItemInput(item_code="RM", supplier="S", unit_price=10, currency="EUR")],
+    )
     so_res = adapter.create_sales_order(
         SOConfirmInput(
             customer="华东精密客户",
@@ -460,3 +474,72 @@ def test_real_erpnext_adapter_http_contract_and_error_decoding() -> None:
         assert isinstance(exc, ERPAdapterError)
         assert exc.status_code == 422
         assert "该销售订单行已存在未驳回 BOM" in exc.message
+
+
+def test_pricing_currency_required_and_mismatch_blocked(tmp_path: Path) -> None:
+    client, _, _, erp, _ = _build_test_client(tmp_path)
+    line = {
+        "material_request_item": "MRI-001",
+        "item_code": "RM-STEEL-304",
+        "supplier": "华南金属供应商",
+        "unit_price": 10,
+    }
+    for extra in ({}, {"currency": "USD"}):
+        resp = client.post(
+            "/api/v1/conversions/pricing/confirm",
+            json={
+                "tracker_name": "TRK-0002",
+                "items": [{**line, **extra}],
+            },
+        )
+        assert 400 <= resp.status_code < 500
+        assert not erp.recorded_prices
+
+
+def test_foreign_quote_preserved_without_cross_currency_deviation(tmp_path: Path) -> None:
+    client, primary, _, erp, _ = _build_test_client(tmp_path)
+    primary.push("invalid")
+    result = client.post(
+        "/api/v1/conversions/pricing/draft",
+        data={
+            "tracker_name": "TRK-0002",
+            "allow_fallback": "true",
+            "raw_text": "RM-STEEL-304 单价 10 USD",
+        },
+    )
+    assert result.status_code == 200
+    draft = result.json()["draft"]
+    assert draft["items"][0]["currency"] == "USD"
+    assert draft["items"][0]["deviation_pct"] is None
+    assert "币种" in "".join(draft["warnings"])
+    assert not erp.recorded_prices
+
+
+def test_model_cannot_relabel_csv_currency(tmp_path: Path) -> None:
+    client, primary, _, _, _ = _build_test_client(tmp_path)
+    primary.push(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "item_code": "RM-STEEL-304",
+                        "supplier": "S",
+                        "unit_price": 15,
+                        "currency": "CNY",
+                    }
+                ]
+            }
+        )
+    )
+    resp = client.post(
+        "/api/v1/conversions/pricing/draft",
+        data={"tracker_name": "TRK-0002"},
+        files={
+            "file": (
+                "quote.csv",
+                b"item_code,supplier,unit_price,currency\nRM-STEEL-304,S,15,USD",
+                "text/csv",
+            )
+        },
+    )
+    assert resp.json()["draft"]["items"][0]["currency"] == "USD"

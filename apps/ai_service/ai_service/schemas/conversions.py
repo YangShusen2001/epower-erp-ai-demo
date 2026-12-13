@@ -215,7 +215,7 @@ class PricingDraftLine(BaseModel):
     supplier: str = ""
     supplier_matched_in_erp: bool = False
     unit_price: float = Field(gt=0)
-    currency: str = "CNY"
+    currency: str = ""
     matched_pr_line: bool = False
     historical_latest_price: float | None = None
     historical_avg_price: float | None = None
@@ -234,6 +234,7 @@ class PricingDraftLine(BaseModel):
 
 
 class PricingDraft(BaseModel):
+    target_currency: str = ""
     tracker_name: str
     material_request: str = ""
     items: list[PricingDraftLine] = Field(default_factory=list)
@@ -249,6 +250,7 @@ class PricingConvertResponse(BaseModel):
 
 
 class PricingConfirmLine(BaseModel):
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
     material_request_item: str | None = None
     item_code: str = Field(min_length=1)
     supplier: str = Field(min_length=1)

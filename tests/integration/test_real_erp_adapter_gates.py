@@ -102,6 +102,7 @@ def test_real_erp_adapter_honors_backend_gates() -> None:
                         item_code=rm_item,
                         supplier="__NONEXISTENT_SUPPLIER__",
                         unit_price=10.0,
+                        currency="CNY",
                     )
                 ],
             )

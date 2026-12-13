@@ -29,3 +29,12 @@
   - `apps/cockpit`: `npx tsc --noEmit` and `npm run build` exited **0**.
   - `docker compose ps`: `backend`, `frontend`, `ai-service`, and `cockpit` all `healthy`; HTTP smoke checks passed (`http://127.0.0.1:8100/health`, `http://127.0.0.1:3000/api/health`, `http://127.0.0.1:3000/api/ai/api/v1/config/providers`, `http://127.0.0.1:3000/`, `http://127.0.0.1:8080/api/method/ping`).
   - `ERPNEXT_LIVE_TEST=1 pytest -v tests/integration/test_real_erp_adapter_gates.py`: **1/1 passed**, verifying real `ERPNextAdapter` SO submission + `SO Line Tracker` creation, draft BOM creation, unauthorized role `403` rejection, pre-R&D BOM approval gate rejection, and pre-PR pricing gate rejection.
+
+### 2026-12-13 独立审查修复与验收（待人工复核）
+
+- 缺币种确认原先返回 HTTP 200。当前确认模型、ERP 适配器、原生录价及 PO 校验均保留币种约束。采购币种取公司本位币，必须存在同币种的启用采购价目表，不自动换汇。
+- 草案显示原币种和 ERP 目标币种，结构化报价优先保留表格币种，历史价仅在同币种之间比较。混合报价中的任一不匹配行会阻止整批写入。
+- 浏览器使用本地 Next.js、FastAPI、模拟模型和内存 ERP。USD 与 CNY 混合报价显示警告，确认按钮禁用。重新输入 CNY 报价后人工确认，测试 PR 进入待执行采购。真实 Frappe 校验在独立测试库执行。
+- HTTP 适配器请求体覆盖 EUR 币种传递。TypeScript、Next.js 生产构建与原生采购脚本语法检查通过。
+- 最终双层验收通过。pytest 50/50，mypy 91 个文件无错误，ruff 通过，隔离 Frappe 21/21（175.254 秒）。
+- 已部署 ERP、AI 服务及驾驶舱镜像，健康检查通过。未在现有业务站点录入测试价格。

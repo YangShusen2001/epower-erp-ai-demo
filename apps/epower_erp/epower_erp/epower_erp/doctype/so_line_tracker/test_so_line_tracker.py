@@ -158,6 +158,7 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
             company_doc.insert(ignore_permissions=True)
             cls.company = str(company_doc.name)
 
+        cls.currency = frappe.db.get_value("Company", cls.company, "default_currency")
         existing_wh = frappe.db.get_value(
             "Warehouse", {"company": cls.company, "is_group": 0}, "name"
         )
@@ -433,9 +434,7 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
             items = list_so_line_trackers(sales_order=so.name)
             self.assertEqual(len(items), 2)
             self.assertEqual(items[0]["current_stage"], STAGE_PARALLEL_RD)
-            self.assertEqual(
-                items[0]["parallel_confirmations"]["spec"]["status"], CONFIRM_PENDING
-            )
+            self.assertEqual(items[0]["parallel_confirmations"]["spec"]["status"], CONFIRM_PENDING)
             self.assertEqual(
                 items[0]["parallel_confirmations"]["sample"]["status"], CONFIRM_PENDING
             )
@@ -1330,25 +1329,66 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         with self.assertRaises(frappe.PermissionError):
             record_pr_item_pricing(
                 t1,
-                [{"item_code": item_1, "unit_price": 12.0, "supplier": self.supplier}],
+                [
+                    {
+                        "item_code": item_1,
+                        "currency": self.currency,
+                        "unit_price": 12.0,
+                        "supplier": self.supplier,
+                    }
+                ],
             )
 
         frappe.set_user(TEST_USERS["开发采购"])
         with self.assertRaises(frappe.ValidationError):
             record_pr_item_pricing(
                 t1,
-                [{"item_code": item_1, "unit_price": 0, "supplier": self.supplier}],
+                [
+                    {
+                        "item_code": item_1,
+                        "currency": self.currency,
+                        "unit_price": 0,
+                        "supplier": self.supplier,
+                    }
+                ],
             )
         with self.assertRaises(frappe.ValidationError):
             record_pr_item_pricing(
                 t1,
-                [{"item_code": item_1, "unit_price": 12.0, "supplier": "  "}],
+                [
+                    {
+                        "item_code": item_1,
+                        "currency": self.currency,
+                        "unit_price": 12.0,
+                        "supplier": "  ",
+                    }
+                ],
             )
 
+        for invalid_currency in ("USD" if self.currency != "USD" else "CNY", ""):
+            with self.assertRaisesRegex(frappe.ValidationError, "币种"):
+                record_pr_item_pricing(
+                    t1,
+                    [
+                        {
+                            "item_code": item_1,
+                            "unit_price": 12,
+                            "supplier": self.supplier,
+                            "currency": invalid_currency,
+                        },
+                    ],
+                )
         # Partial pricing keeps tracker in 待单价录入
         partial_res = record_pr_item_pricing(
             t1,
-            [{"item_code": item_1, "unit_price": 12.5, "supplier": self.supplier}],
+            [
+                {
+                    "item_code": item_1,
+                    "currency": self.currency,
+                    "unit_price": 12.5,
+                    "supplier": self.supplier,
+                }
+            ],
         )
         self.assertFalse(partial_res["is_ready"])
         self.assertEqual(partial_res["current_stage"], STAGE_PENDING_PRICING)
@@ -1358,8 +1398,18 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         full_res = record_pr_item_pricing(
             t1,
             [
-                {"item_code": item_2, "unit_price": 25.0, "supplier": self.supplier_2},
-                {"item_code": item_3, "unit_price": 8.0, "supplier": self.supplier},
+                {
+                    "item_code": item_2,
+                    "currency": self.currency,
+                    "unit_price": 25.0,
+                    "supplier": self.supplier_2,
+                },
+                {
+                    "item_code": item_3,
+                    "currency": self.currency,
+                    "unit_price": 8.0,
+                    "supplier": self.supplier,
+                },
             ],
         )
         self.assertTrue(full_res["is_ready"])
@@ -1462,10 +1512,26 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
 
         frappe.set_user(TEST_USERS["开发采购"])
         record_pr_item_pricing(
-            t2, [{"item_code": item_1, "unit_price": 12.5, "supplier": self.supplier}]
+            t2,
+            [
+                {
+                    "item_code": item_1,
+                    "currency": self.currency,
+                    "unit_price": 12.5,
+                    "supplier": self.supplier,
+                }
+            ],
         )
         record_pr_item_pricing(
-            t_extra, [{"item_code": item_4, "unit_price": 8.0, "supplier": self.supplier}]
+            t_extra,
+            [
+                {
+                    "item_code": item_4,
+                    "currency": self.currency,
+                    "unit_price": 8.0,
+                    "supplier": self.supplier,
+                }
+            ],
         )
 
         frappe.set_user(TEST_USERS["执行采购"])
@@ -1475,12 +1541,8 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         self.assertEqual(merged_conv["purchase_orders"][0]["item_count"], 2)
 
         submit_purchase_orders([merged_po_name])
-        self.assertEqual(
-            get_so_line_tracker_detail(t2)["current_stage"], STAGE_PO_COMPLETED
-        )
-        self.assertEqual(
-            get_so_line_tracker_detail(t_extra)["current_stage"], STAGE_PO_COMPLETED
-        )
+        self.assertEqual(get_so_line_tracker_detail(t2)["current_stage"], STAGE_PO_COMPLETED)
+        self.assertEqual(get_so_line_tracker_detail(t_extra)["current_stage"], STAGE_PO_COMPLETED)
 
         self.assertEqual(len(mr1.items), 3)
 
@@ -1497,7 +1559,15 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
 
         frappe.set_user(TEST_USERS["开发采购"])
         record_pr_item_pricing(
-            t1, [{"item_code": self.rm_steel, "unit_price": 47.35, "supplier": self.supplier}]
+            t1,
+            [
+                {
+                    "item_code": self.rm_steel,
+                    "currency": self.currency,
+                    "unit_price": 47.35,
+                    "supplier": self.supplier,
+                }
+            ],
         )
 
         frappe.set_user(TEST_USERS["执行采购"])
@@ -1505,9 +1575,7 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         po_name = conv["purchase_orders"][0]["name"]
         submit_purchase_order(po_name)
 
-        non_purchasing = tuple(
-            role for role in BUSINESS_ROLES if role not in PURCHASING_ROLES
-        )
+        non_purchasing = tuple(role for role in BUSINESS_ROLES if role not in PURCHASING_ROLES)
         for role in non_purchasing:
             frappe.set_user(TEST_USERS[role])
             with self.assertRaises(frappe.PermissionError):
@@ -1872,7 +1940,15 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         generate_pr_for_tracker(t1)
         frappe.set_user(TEST_USERS["开发采购"])
         record_pr_item_pricing(
-            t1, [{"item_code": rem_item, "unit_price": 63.45, "supplier": self.supplier}]
+            t1,
+            [
+                {
+                    "item_code": rem_item,
+                    "currency": self.currency,
+                    "unit_price": 63.45,
+                    "supplier": self.supplier,
+                }
+            ],
         )
 
         entered = datetime(2026, 12, 13, 11, 0, 0)
@@ -2051,7 +2127,15 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         # Price and submit SO-B's earmarked PO (30 qty)
         frappe.set_user(TEST_USERS["开发采购"])
         record_pr_item_pricing(
-            t_b, [{"item_code": comp, "unit_price": 12.0, "supplier": self.supplier}]
+            t_b,
+            [
+                {
+                    "item_code": comp,
+                    "currency": self.currency,
+                    "unit_price": 12.0,
+                    "supplier": self.supplier,
+                }
+            ],
         )
         frappe.set_user(TEST_USERS["执行采购"])
         conv_b = convert_pr_to_purchase_orders(tracker_name=t_b)
@@ -2202,8 +2286,18 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         record_pr_item_pricing(
             t1,
             [
-                {"item_code": it_a, "unit_price": 10.0, "supplier": self.supplier},
-                {"item_code": it_b, "unit_price": 20.0, "supplier": self.supplier_2},
+                {
+                    "item_code": it_a,
+                    "currency": self.currency,
+                    "unit_price": 10.0,
+                    "supplier": self.supplier,
+                },
+                {
+                    "item_code": it_b,
+                    "currency": self.currency,
+                    "unit_price": 20.0,
+                    "supplier": self.supplier_2,
+                },
             ],
         )
 

@@ -50,6 +50,7 @@ def get_active_buying_item_price_rate(
     item_code: str,
     supplier: str = "",
     item_price_name: str = "",
+    *, currency: str,
 ) -> float | None:
     """Return active buying Item Price rate for item (and optional supplier), or None."""
     if not item_code:
@@ -61,9 +62,12 @@ def get_active_buying_item_price_rate(
         ip = frappe.db.get_value(
             "Item Price",
             item_price_name,
-            ["item_code", "buying", "price_list_rate", "supplier", "valid_from", "valid_upto"],
+            ["item_code", "buying", "price_list_rate", "supplier", "valid_from", "valid_upto",
+             "currency"],
             as_dict=True,
         )
+        if not ip or ip.currency != currency:
+            return None
         if ip and int(ip.get("buying") or 0) == 1 and ip.get("item_code") == item_code:
             ip_supplier = str(ip.get("supplier") or "").strip()
             if (not ip_supplier or not cleaned_supplier or ip_supplier == cleaned_supplier) and (
@@ -73,7 +77,7 @@ def get_active_buying_item_price_rate(
 
     candidates = frappe.get_all(
         "Item Price",
-        filters={"item_code": item_code, "buying": 1},
+        filters={"item_code": item_code, "buying": 1, "currency": currency},
         fields=["name", "supplier", "price_list_rate", "valid_from", "valid_upto", "modified"],
         order_by="modified desc",
     )
@@ -274,6 +278,7 @@ def _record_po_gate_block_on_trackers(
 
 def build_pr_pricing_states(mr_doc: Any, tracker_name: str) -> list[PRLinePricingState]:
     """Build PRLinePricingState list for all items on a Material Request document."""
+    currency = frappe.db.get_value("Company", mr_doc.company, "default_currency")
     states: list[PRLinePricingState] = []
     for row in mr_doc.get("items") or []:
         item_code = str(row.get("item_code") or "").strip()
@@ -288,6 +293,7 @@ def build_pr_pricing_states(mr_doc: Any, tracker_name: str) -> list[PRLinePricin
             item_code=item_code,
             supplier=supplier,
             item_price_name=str(row.get("epower_item_price") or ""),
+            currency=currency,
         )
         states.append(
             PRLinePricingState(
@@ -404,6 +410,10 @@ def _validate_purchase_order_gate(doc: Any, *, is_submit: bool) -> None:
             )
         frappe.throw(_(reason), frappe.ValidationError)
 
+    if is_tracked and doc.currency != frappe.db.get_value(
+        "Company", doc.company, "default_currency"
+    ):
+        _fail("禁止执行采购：PO 币种必须与核定采购币种一致")
     supplier = str(doc.get("supplier") or "").strip()
     if not supplier:
         _fail("禁止执行采购：采购订单（PO）必须指定有效供应商")
@@ -473,6 +483,7 @@ def _validate_purchase_order_gate(doc: Any, *, is_submit: bool) -> None:
             active_ip_rate = get_active_buying_item_price_rate(
                 item_code=item_code,
                 supplier=supplier,
+                currency=doc.currency,
             )
             if active_ip_rate is None or active_ip_rate <= 0:
                 violation_reasons.append(f"{item_code}：缺少有效采购价目（Item Price）")

@@ -148,7 +148,7 @@ epower_erp.open_pr_pricing_dialog = function ({ tracker_name, on_success = null 
 						(item.historical_prices || [])
 							.map(
 								(h) =>
-									`${esc(h.source)} ${esc(h.reference)}（${esc(h.supplier || "通用")}）：¥${h.rate}`
+									`${esc(h.source)} ${esc(h.reference)}（${esc(h.supplier || "通用")}）：${esc(h.currency)} ${h.rate}`
 							)
 							.join("<br/>") || '<span class="text-muted">暂无历史采购价</span>';
 					const confirmedVal =
@@ -193,7 +193,7 @@ epower_erp.open_pr_pricing_dialog = function ({ tracker_name, on_success = null 
 										<th>请购数量</th>
 										<th>历史采购价参考</th>
 										<th>指定供应商</th>
-										<th>核定采购单价</th>
+										<th>核定采购单价（${esc(data.currency)}）</th>
 									</tr>
 								</thead>
 								<tbody>${rowsHtml}</tbody>
@@ -213,6 +213,7 @@ epower_erp.open_pr_pricing_dialog = function ({ tracker_name, on_success = null 
 								material_request_item: $tr.attr("data-mri"),
 								item_code: $tr.attr("data-item-code"),
 								supplier,
+								currency: data.currency,
 								unit_price: rawRate ? Number(rawRate) : null,
 							});
 						}

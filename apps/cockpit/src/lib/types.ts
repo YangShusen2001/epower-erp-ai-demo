@@ -162,6 +162,7 @@ export interface PricingDraftLine {
 }
 
 export interface PricingDraft {
+  target_currency: string;
   tracker_name: string;
   material_request: string;
   items: PricingDraftLine[];

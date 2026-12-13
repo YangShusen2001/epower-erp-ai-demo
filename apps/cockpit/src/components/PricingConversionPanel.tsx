@@ -95,6 +95,7 @@ export function PricingConversionPanel({
             item_code: row.item_code,
             supplier: row.supplier,
             unit_price: Number(row.unit_price),
+            currency: row.currency,
           })),
         }),
       });
@@ -220,7 +221,8 @@ export function PricingConversionPanel({
                   <th>物料编码</th>
                   <th>PR缺口数量</th>
                   <th>指定供应商</th>
-                  <th>拟录入单价</th>
+                  <th>报价币种</th>
+                  <th>拟录入单价（ERP {convertResult.draft.target_currency || "未知"}）</th>
                   <th>最近历史价</th>
                   <th>历史价偏差提示</th>
                   <th>操作</th>
@@ -247,6 +249,7 @@ export function PricingConversionPanel({
                         onChange={(e) => updateItem(idx, { supplier: e.target.value })}
                       />
                     </td>
+                    <td>{row.currency || "未注明"}</td>
                     <td>
                       <input
                         className="input"
@@ -287,7 +290,11 @@ export function PricingConversionPanel({
             <button
               type="button"
               className="btn btn-confirm"
-              disabled={confirming || items.length === 0 || items.some((i) => !i.supplier || i.unit_price <= 0)}
+              disabled={confirming || trackerName.trim() !== convertResult.draft.tracker_name ||
+                items.length === 0 || items.some((i) =>
+                  !i.supplier || i.unit_price <= 0 || !i.currency ||
+                  i.currency !== convertResult.draft.target_currency
+                )}
               onClick={handleConfirmWrite}
             >
               {confirming ? "正在写入采购单价..." : "人工核价确认，写入 ERPNext 采购单价"}

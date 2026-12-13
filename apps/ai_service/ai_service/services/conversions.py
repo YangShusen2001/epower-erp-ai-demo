@@ -114,7 +114,7 @@ class _LLMPricingDraftLine(BaseModel):
     item_code: str = Field(min_length=1)
     supplier: str = ""
     unit_price: float = Field(gt=0)
-    currency: str = "CNY"
+    currency: str = ""
     notes: str = ""
 
 
@@ -320,6 +320,24 @@ def _fallback_parse_bom(
     )
 
 
+def _quote_currency(text: str) -> str:
+    matches = re.findall(
+        r"USD|EUR|GBP|HKD|JPY|CNY|RMB|美元|欧元|港元|日元|人民币|元|￥", text.upper()
+    )
+    aliases = {
+        "RMB": "CNY",
+        "人民币": "CNY",
+        "元": "CNY",
+        "￥": "CNY",
+        "美元": "USD",
+        "欧元": "EUR",
+        "港元": "HKD",
+        "日元": "JPY",
+    }
+    codes = {aliases.get(m, m) for m in matches}
+    return codes.pop() if len(codes) == 1 else ""
+
+
 def _fallback_parse_pricing(
     tracker_name: str,
     mr_name: str,
@@ -334,7 +352,7 @@ def _fallback_parse_pricing(
             price = _parse_positive_float(
                 _pick_row_value(row, ("unit_price", "price", "rate", "单价", "含税单价", "报价"))
             )
-            currency = _pick_row_value(row, ("currency", "币种")) or "CNY"
+            currency = _pick_row_value(row, ("currency", "币种")).strip().upper()
             if code and price is not None:
                 lines.append(
                     PricingDraftLine(
@@ -357,12 +375,14 @@ def _fallback_parse_pricing(
             code = code_m.group(1)
             tail = raw_line[code_m.end() :]
             price_m = re.search(
-                r"(?:单价|报价|RMB|CNY|¥|￥)\s*[:：]?\s*(\d+(?:\.\d+)?)",
+                r"(?:单价|报价|RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥)\s*[:：]?\s*(\d+(?:\.\d+)?)",
                 tail,
                 re.I,
             )
             if not price_m:
-                price_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:元|CNY|RMB)", tail, re.I)
+                price_m = re.search(
+                    r"(\d+(?:\.\d+)?)\s*(?:元|CNY|RMB|USD|EUR|GBP|HKD|JPY)", tail, re.I
+                )
             if not price_m:
                 continue
             price = float(price_m.group(1))
@@ -372,7 +392,7 @@ def _fallback_parse_pricing(
                         item_code=code,
                         supplier=default_supplier,
                         unit_price=price,
-                        currency="CNY",
+                        currency=_quote_currency(tail),
                         notes="规则回退文本提取",
                     )
                 )
@@ -809,9 +829,7 @@ class ConversionService:
         start = time.perf_counter()
         provider = self.llm_router.resolve(provider_mode)
 
-        workbench = self.erp_adapter.get_pr_pricing_workbench(
-            tracker_name, auth_header=auth_header
-        )
+        workbench = self.erp_adapter.get_pr_pricing_workbench(tracker_name, auth_header=auth_header)
         master = self.erp_adapter.get_master_data(auth_header=auth_header)
         known_suppliers = set(master.suppliers)
 
@@ -836,7 +854,8 @@ class ConversionService:
             "你是五金制造开发采购助手。请从供应商非结构化报价文本或表格中提取单价录入草案。\n"
             "必须严格返回单个 JSON 对象：\n"
             '{"items": [{"item_code": "物料编码", "supplier": "供应商名称", '
-            '"unit_price": 正数单价, "currency": "CNY", "notes": "交期或含税备注"}], '
+            '"unit_price": 正数单价, "currency": "原报价三位币种代码，未注明留空，不换算", '
+            '"notes": "交期或含税备注"}], '
             '"missing_fields": []}\n'
             f"当前 PR 缺口物料：\n{pr_summary}\n"
             f"ERP 已知供应商：{', '.join(master.suppliers[:30]) or '无'}\n"
@@ -866,7 +885,7 @@ class ConversionService:
                         item_code=row.item_code.strip(),
                         supplier=row.supplier.strip(),
                         unit_price=row.unit_price,
-                        currency=row.currency.strip() or "CNY",
+                        currency=row.currency.strip().upper(),
                         notes=row.notes.strip(),
                     )
                 )
@@ -891,9 +910,29 @@ class ConversionService:
             missing_fields = fb.missing_fields
             warnings = fb.warnings
 
+        # Never let model output relabel a structured quote. Conflicting
+        # currencies for the same code require clarification before confirmation.
+        source_codes: dict[str, set[str]] = {}
+        for source_row in parsed.table_rows or []:
+            code = _pick_row_value(source_row, ("item_code", "物料编码", "料号", "sku"))
+            currency = _pick_row_value(source_row, ("currency", "币种")).strip().upper()
+            if code:
+                source_codes.setdefault(code, set()).add(currency)
+        target_currency = str(workbench.get("currency") or "").strip().upper()
         enriched_lines: list[PricingDraftLine] = []
         matched_pr_codes: set[str] = set()
         for line in raw_lines:
+            if line.item_code in source_codes:
+                currencies = source_codes[line.item_code]
+                line.currency = next(iter(currencies)) if len(currencies) == 1 else ""
+            elif not parsed.table_rows:
+                explicit = {
+                    _quote_currency(part.split(line.item_code, 1)[1])
+                    for part in re.split(r"[；;\n]", parsed.raw_text)
+                    if line.item_code in part
+                } - {""}
+                if explicit:
+                    line.currency = next(iter(explicit)) if len(explicit) == 1 else ""
             pr_row = pr_items_by_code.get(line.item_code)
             matched_pr = pr_row is not None
             if matched_pr:
@@ -903,6 +942,14 @@ class ConversionService:
                 if pr_row and isinstance(pr_row.get("historical_prices"), list)
                 else []
             )
+            if not line.currency or line.currency != target_currency:
+                warnings.append(
+                    f"{line.item_code} 报价币种 {line.currency or '未知'} 与 ERP 采购币种 "
+                    f"{target_currency or '未知'} 不匹配，请核实并重新报价，禁止直接写入。"
+                )
+            hist_refs = [
+                r for r in hist_refs if line.currency and r.get("currency") == line.currency
+            ]
             latest, avg, dev_pct, dev_level, dev_note = _compute_price_deviation(
                 line.unit_price, hist_refs
             )
@@ -945,6 +992,7 @@ class ConversionService:
             tracker_name=tracker_name,
             material_request=mr_name,
             items=enriched_lines,
+            target_currency=target_currency,
             unmatched_pr_items=unmatched_pr_items,
             missing_fields=missing_fields,
             warnings=list(dict.fromkeys(warnings)),
@@ -981,6 +1029,11 @@ class ConversionService:
         auth_header: str | None = None,
     ) -> PricingConfirmResponse:
         start = time.perf_counter()
+        workbench = self.erp_adapter.get_pr_pricing_workbench(
+            req.tracker_name, auth_header=auth_header
+        )
+        if any(line.currency != workbench.get("currency") for line in req.items):
+            raise SchemaValidationError("报价币种必须与 ERP 采购币种一致，请重新核价")
         result = self.erp_adapter.record_pr_item_pricing(
             req.tracker_name,
             [
@@ -988,6 +1041,7 @@ class ConversionService:
                     material_request_item=line.material_request_item,
                     item_code=line.item_code,
                     supplier=line.supplier,
+                    currency=line.currency,
                     unit_price=line.unit_price,
                 )
                 for line in req.items

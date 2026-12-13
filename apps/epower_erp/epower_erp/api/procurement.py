@@ -92,7 +92,9 @@ def _resolve_company_and_currency(tracker: Any) -> tuple[str, str]:
         )
     if not company:
         frappe.throw(_("系统中尚未配置默认公司，请先创建公司"), frappe.ValidationError)
-    currency = str(frappe.db.get_value("Company", company, "default_currency") or "CNY")
+    currency = str(frappe.db.get_value("Company", company, "default_currency") or "")
+    if not currency:
+        frappe.throw(_("公司未设置采购币种"), frappe.ValidationError)
     return company, currency
 
 
@@ -115,7 +117,9 @@ def _resolve_default_warehouse(tracker: Any, company: str) -> str:
 
 def _resolve_buying_price_list(currency: str) -> str:
     buying_default = frappe.db.get_single_value("Buying Settings", "buying_price_list")
-    if buying_default and frappe.db.exists("Price List", buying_default):
+    if buying_default and frappe.db.exists(
+        "Price List", {"name": buying_default, "enabled": 1, "buying": 1, "currency": currency}
+    ):
         return str(buying_default)
     pl = frappe.db.get_value(
         "Price List",
@@ -124,11 +128,8 @@ def _resolve_buying_price_list(currency: str) -> str:
     )
     if pl:
         return str(pl)
-    pl_any = frappe.db.get_value("Price List", {"buying": 1, "enabled": 1}, "name")
-    if not pl_any:
-        pl_err = _("系统中尚未配置启用的采购价目表（Buying Price List）")
-        frappe.throw(pl_err, frappe.ValidationError)
-    return str(pl_any)
+    frappe.throw(_("缺少启用的 {0} 采购价目表").format(currency), frappe.ValidationError)
+    raise ValueError(currency)
 
 
 def _fetch_existing_allocations(
@@ -429,7 +430,7 @@ def _fetch_historical_prices(item_code: str, limit: int = 5) -> list[dict[str, A
                 "reference": str(row.get("reference") or ""),
                 "supplier": str(row.get("supplier") or ""),
                 "rate": float(row.get("rate") or 0),
-                "currency": str(row.get("currency") or "CNY"),
+                "currency": str(row.get("currency") or ""),
                 "date": str(row.get("tx_date") or ""),
             }
         )
@@ -448,7 +449,7 @@ def _fetch_historical_prices(item_code: str, limit: int = 5) -> list[dict[str, A
                 "reference": str(row.get("name") or ""),
                 "supplier": str(row.get("supplier") or ""),
                 "rate": float(row.get("price_list_rate") or 0),
-                "currency": str(row.get("currency") or "CNY"),
+                "currency": str(row.get("currency") or ""),
                 "date": str(row.get("valid_from") or row.get("modified") or "")[:10],
             }
         )
@@ -792,6 +793,7 @@ def _build_procurement_payload(tracker: Any, *, include_history_refs: bool) -> d
         "blocking_reason": tracker.blocking_reason or "",
         "material_request": mr_name,
         "schedule_date": mr_schedule_date,
+        "currency": _resolve_company_and_currency(tracker)[1],
         "readiness": readiness_summary,
         "items": items_payload,
         "purchase_orders": query_linked_pos_for_tracker(tracker.name, mr_name),
@@ -853,6 +855,12 @@ def record_pr_item_pricing(
     pr_item_codes = list(mr_rows_by_code.keys())
 
     company, currency = _resolve_company_and_currency(tracker)
+    for entry in parsed_entries:
+        if not isinstance(entry, dict) or entry.get("currency") != currency:
+            frappe.throw(
+                _("报价币种必须与采购币种 {0} 一致，请重新核价").format(currency),
+                frappe.ValidationError,
+            )
     price_list = _resolve_buying_price_list(currency)
     now = now_datetime()
 
