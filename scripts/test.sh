@@ -21,7 +21,13 @@ run_container() {
   echo "==> Ensuring allow_tests is enabled for site '${SITE_NAME}'..."
   docker compose exec -T backend bench --site "${SITE_NAME}" set-config -p allow_tests 1
   echo "==> Running Frappe container bench run-tests for epower_erp on site '${SITE_NAME}'..."
-  docker compose exec -T backend bench --site "${SITE_NAME}" run-tests --app epower_erp
+  local test_log
+  test_log=$(mktemp)
+  trap 'rm -f "${test_log}"' RETURN
+  docker compose exec -T backend bench --site "${SITE_NAME}" run-tests --app epower_erp 2>&1 | tee "${test_log}"
+  if grep -qE "FAILED \(|ERROR:" "${test_log}" || ! grep -qx "OK" "${test_log}"; then
+    exit 1
+  fi
 }
 
 case "${MODE}" in

@@ -30,8 +30,20 @@ function Run-ContainerTests {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> Running Frappe container bench run-tests for epower_erp on site '$siteName'..." -ForegroundColor Cyan
-    docker compose exec -T backend bench --site $siteName run-tests --app epower_erp
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $testLines = @()
+    docker compose exec -T backend bench --site $siteName run-tests --app epower_erp 2>&1 | ForEach-Object {
+        $line = $_.ToString()
+        $testLines += $line
+        Write-Host $line
+    }
+    $benchExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    $testOutput = $testLines -join "`n"
+    if ($benchExit -ne 0 -or $testOutput -match "FAILED \(" -or $testOutput -notmatch "(?m)^OK$") {
+        exit 1
+    }
 }
 
 switch ($Mode) {

@@ -111,8 +111,23 @@ def _ensure_role_permissions() -> None:
     )
     _grant_docperm("Purchase Order", "执行采购", permlevel=1, read=1, write=1)
 
-    # 3b. Ensure System Manager retains permlevel=1 visibility on Item Price & Purchase Order
+    # 3b. Ensure System Manager retains full permlevel=0 & 1 access on SO/PO/Item Price
+    _grant_docperm("Sales Order", "System Manager", permlevel=0, **SALES_ORDER_PERMS)
+    _grant_docperm("Item Price", "System Manager", permlevel=0, read=1, write=1, create=1, delete=1)
     _grant_docperm("Item Price", "System Manager", permlevel=1, read=1, write=1)
+    _grant_docperm(
+        "Purchase Order",
+        "System Manager",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        submit=1,
+        cancel=1,
+        amend=1,
+        report=1,
+        print=1,
+    )
     _grant_docperm("Purchase Order", "System Manager", permlevel=1, read=1, write=1)
 
     # 4. Defense-in-depth: strip any Custom DocPerm on PO / Item Price for non-purchasing roles
@@ -131,12 +146,23 @@ def _ensure_field_permlevel(doctype: str, fieldname: str, permlevel: int = 1) ->
     meta = frappe.get_meta(doctype)
     if not meta.has_field(fieldname):
         return
+    target_value = str(permlevel)
+    existing_ps = frappe.db.get_value(
+        "Property Setter",
+        {"doc_type": doctype, "field_name": fieldname, "property": "permlevel"},
+        "name",
+    )
+    if existing_ps:
+        current_val = frappe.db.get_value("Property Setter", existing_ps, "value")
+        if str(current_val) != target_value:
+            frappe.db.set_value("Property Setter", existing_ps, "value", target_value)
+        return
     frappe.make_property_setter(
         {
             "doctype": doctype,
             "fieldname": fieldname,
             "property": "permlevel",
-            "value": str(permlevel),
+            "value": target_value,
             "property_type": "Int",
         },
         ignore_validate=True,

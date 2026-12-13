@@ -17,6 +17,17 @@ from epower_erp.setup.install import ensure_base_setup
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, nowdate
 
+test_ignore = [
+    "Sales Order",
+    "Customer",
+    "Item",
+    "UOM",
+    "User",
+    "BOM",
+    "Material Request",
+    "SO Line Tracker",
+]
+
 TEST_USERS: dict[str, str] = {
     "销售跟单": "test-sales@epower.local",
     "研发工程": "test-rd-spec@epower.local",
@@ -53,6 +64,11 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
 
     @classmethod
     def _ensure_master_data(cls) -> None:
+        if not frappe.db.exists("Warehouse Type", "Transit"):
+            frappe.get_doc({"doctype": "Warehouse Type", "name": "Transit"}).insert(
+                ignore_permissions=True
+            )
+
         existing_company = frappe.db.get_value("Company", {}, "name")
         if existing_company:
             cls.company = str(existing_company)
@@ -87,38 +103,65 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
 
         cls.customer = cls._ensure_customer("华东测试客户")
         cls.supplier = cls._ensure_supplier("华南测试供应商")
+        cls._ensure_fiscal_year(cls.company)
         cls.selling_price_list = cls._ensure_price_list("Standard Selling", selling=1)
         cls.buying_price_list = cls._ensure_price_list("Standard Buying", buying=1)
         cls.fg_item_1 = cls._ensure_item("TEST-FG-LOCK-01", "精密门锁外壳")
         cls.fg_item_2 = cls._ensure_item("TEST-FG-HINGE-02", "不锈钢合页")
 
     @classmethod
+    def _ensure_tree_leaf(
+        cls,
+        doctype: str,
+        name_field: str,
+        parent_field: str,
+        root_name: str,
+        leaf_name: str,
+    ) -> str:
+        if not frappe.db.exists(doctype, root_name):
+            frappe.get_doc(
+                {
+                    "doctype": doctype,
+                    name_field: root_name,
+                    "is_group": 1,
+                }
+            ).insert(ignore_permissions=True)
+        if not frappe.db.exists(doctype, leaf_name):
+            frappe.get_doc(
+                {
+                    "doctype": doctype,
+                    name_field: leaf_name,
+                    parent_field: root_name,
+                    "is_group": 0,
+                }
+            ).insert(ignore_permissions=True)
+        return leaf_name
+
+    @classmethod
     def _ensure_customer(cls, name: str) -> str:
         if frappe.db.exists("Customer", name):
             return name
-        if not frappe.db.exists("Customer Group", "All Customer Groups"):
-            frappe.get_doc(
-                {
-                    "doctype": "Customer Group",
-                    "customer_group_name": "All Customer Groups",
-                    "is_group": 1,
-                }
-            ).insert(ignore_permissions=True)
-        if not frappe.db.exists("Territory", "All Territories"):
-            frappe.get_doc(
-                {
-                    "doctype": "Territory",
-                    "territory_name": "All Territories",
-                    "is_group": 1,
-                }
-            ).insert(ignore_permissions=True)
+        customer_group = cls._ensure_tree_leaf(
+            "Customer Group",
+            "customer_group_name",
+            "parent_customer_group",
+            "All Customer Groups",
+            "Test Commercial",
+        )
+        territory = cls._ensure_tree_leaf(
+            "Territory",
+            "territory_name",
+            "parent_territory",
+            "All Territories",
+            "Test Territory",
+        )
         doc = frappe.get_doc(
             {
                 "doctype": "Customer",
                 "customer_name": name,
                 "customer_type": "Company",
-                "customer_group": "All Customer Groups",
-                "territory": "All Territories",
+                "customer_group": customer_group,
+                "territory": territory,
             }
         )
         doc.insert(ignore_permissions=True)
@@ -128,24 +171,46 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
     def _ensure_supplier(cls, name: str) -> str:
         if frappe.db.exists("Supplier", name):
             return name
-        if not frappe.db.exists("Supplier Group", "All Supplier Groups"):
-            frappe.get_doc(
-                {
-                    "doctype": "Supplier Group",
-                    "supplier_group_name": "All Supplier Groups",
-                    "is_group": 1,
-                }
-            ).insert(ignore_permissions=True)
+        supplier_group = cls._ensure_tree_leaf(
+            "Supplier Group",
+            "supplier_group_name",
+            "parent_supplier_group",
+            "All Supplier Groups",
+            "Test Raw Material Suppliers",
+        )
         doc = frappe.get_doc(
             {
                 "doctype": "Supplier",
                 "supplier_name": name,
-                "supplier_group": "All Supplier Groups",
+                "supplier_group": supplier_group,
                 "supplier_type": "Company",
             }
         )
         doc.insert(ignore_permissions=True)
         return str(doc.name)
+
+    @classmethod
+    def _ensure_fiscal_year(cls, company: str) -> None:
+        year_str = str(nowdate())[:4]
+        year_start = f"{year_str}-01-01"
+        year_end = f"{year_str}-12-31"
+        existing = frappe.db.get_value(
+            "Fiscal Year",
+            {"year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
+            "name",
+        )
+        if existing:
+            return
+        fy = frappe.get_doc(
+            {
+                "doctype": "Fiscal Year",
+                "year": year_str,
+                "year_start_date": year_start,
+                "year_end_date": year_end,
+                "companies": [{"company": company}],
+            }
+        )
+        fy.insert(ignore_permissions=True)
 
     @classmethod
     def _ensure_price_list(cls, name: str, *, selling: int = 0, buying: int = 0) -> str:
@@ -168,14 +233,13 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
     def _ensure_item(cls, item_code: str, item_name: str) -> str:
         if frappe.db.exists("Item", item_code):
             return item_code
-        if not frappe.db.exists("Item Group", "All Item Groups"):
-            frappe.get_doc(
-                {
-                    "doctype": "Item Group",
-                    "item_group_name": "All Item Groups",
-                    "is_group": 1,
-                }
-            ).insert(ignore_permissions=True)
+        item_group = cls._ensure_tree_leaf(
+            "Item Group",
+            "item_group_name",
+            "parent_item_group",
+            "All Item Groups",
+            "Test Finished Goods",
+        )
         if not frappe.db.exists("UOM", "Nos"):
             frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
         doc = frappe.get_doc(
@@ -183,7 +247,7 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
                 "doctype": "Item",
                 "item_code": item_code,
                 "item_name": item_name,
-                "item_group": "All Item Groups",
+                "item_group": item_group,
                 "stock_uom": "Nos",
                 "is_stock_item": 1,
             }
@@ -348,14 +412,14 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
             frappe.set_user(TEST_USERS[role])
             self.assertFalse(frappe.has_permission("Purchase Order", "read", doc=po))
             self.assertFalse(frappe.has_permission("Item Price", "read", doc=item_price))
-            self.assertEqual(
-                frappe.get_list("Purchase Order", filters={"name": po.name}),
-                [],
-            )
-            self.assertEqual(
-                frappe.get_list("Item Price", filters={"name": item_price.name}),
-                [],
-            )
+            with self.assertRaises(frappe.PermissionError):
+                frappe.get_list("Purchase Order", filters={"name": po.name})
+            with self.assertRaises(frappe.PermissionError):
+                frappe.get_list("Item Price", filters={"name": item_price.name})
+            with self.assertRaises(frappe.PermissionError):
+                frappe.get_doc("Purchase Order", po.name).check_permission("read")
+            with self.assertRaises(frappe.PermissionError):
+                frappe.get_doc("Item Price", item_price.name).check_permission("read")
 
         for role in ("开发采购", "执行采购", "System Manager"):
             frappe.set_user(TEST_USERS[role])
