@@ -312,5 +312,101 @@ frappe.ui.form.on("SO Line Tracker", {
 		} else {
 			applyTrackerBomButtons(null);
 		}
+
+		const procLabels = [
+			__("核算净缺口并生成 PR"),
+			__("录入采购单价与供应商"),
+			__("按供应商拆单生成 PO"),
+			__("核对并提交 PO"),
+			__("打开采购请购单（PR）"),
+			__("打开关联采购订单（PO）"),
+		];
+		procLabels.forEach((lbl) => frm.remove_custom_button(lbl, __("采购协同")));
+
+		const stage = frm.doc.current_stage || "";
+		const isPurchasing =
+			isAdmin || frappe.user.has_role("开发采购") || frappe.user.has_role("执行采购");
+
+		if ((isAdmin || frappe.user.has_role("计划员")) && stage === "待采购请购") {
+			frm.add_custom_button(
+				__("核算净缺口并生成 PR"),
+				() => {
+					epower_erp.open_net_shortage_pr_dialog({
+						tracker_name: frm.doc.name,
+						default_required_date: frm.doc.delivery_date,
+						on_success: () => frm.reload_doc(),
+					});
+				},
+				__("采购协同")
+			);
+		}
+
+		if (
+			(isAdmin || frappe.user.has_role("开发采购")) &&
+			frm.doc.material_request &&
+			["待单价录入", "待执行采购"].includes(stage)
+		) {
+			frm.add_custom_button(
+				__("录入采购单价与供应商"),
+				() => {
+					epower_erp.open_pr_pricing_dialog({
+						tracker_name: frm.doc.name,
+						on_success: () => frm.reload_doc(),
+					});
+				},
+				__("采购协同")
+			);
+		}
+
+		if (
+			(isAdmin || frappe.user.has_role("执行采购")) &&
+			frm.doc.material_request &&
+			["待单价录入", "待执行采购"].includes(stage)
+		) {
+			frm.add_custom_button(
+				__("按供应商拆单生成 PO"),
+				() => {
+					epower_erp.convert_pr_to_pos_action({
+						tracker_name: frm.doc.name,
+						on_success: () => frm.reload_doc(),
+					});
+				},
+				__("采购协同")
+			);
+			if (frm.doc.linked_purchase_orders) {
+				frm.add_custom_button(
+					__("核对并提交 PO"),
+					() => {
+						epower_erp.open_submit_pos_dialog({
+							tracker_name: frm.doc.name,
+							on_success: () => frm.reload_doc(),
+						});
+					},
+					__("采购协同")
+				);
+			}
+		}
+
+		if (frm.doc.material_request && (isPurchasing || frappe.user.has_role("计划员"))) {
+			frm.add_custom_button(
+				__("打开采购请购单（PR）"),
+				() => frappe.set_route("Form", "Material Request", frm.doc.material_request),
+				__("采购协同")
+			);
+		}
+
+		if (frm.doc.linked_purchase_orders && isPurchasing) {
+			const poList = String(frm.doc.linked_purchase_orders || "")
+				.split(",")
+				.map((s) => s.trim())
+				.filter(Boolean);
+			if (poList.length) {
+				frm.add_custom_button(
+					__("打开关联采购订单（PO）"),
+					() => frappe.set_route("Form", "Purchase Order", poList[0]),
+					__("采购协同")
+				);
+			}
+		}
 	},
 });

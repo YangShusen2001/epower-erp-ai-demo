@@ -92,14 +92,21 @@ class TrackerInitSpec:
     initial_history: HistoryEntrySpec
 
 
-def _coerce_date(value: date | datetime | str | None) -> date | None:
+def coerce_date(value: date | datetime | str | None) -> date | None:
+    """Coerce date, datetime, or ISO date string into a date object."""
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):
         return value
-    return date.fromisoformat(value.strip())
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    return date.fromisoformat(cleaned)
+
+
+_coerce_date = coerce_date
 
 
 def build_initial_tracker_specs(

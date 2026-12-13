@@ -281,9 +281,10 @@ def _effective_stock_qty(item: BOMItemSnapshot) -> float:
     return float(item.qty) * factor
 
 
-def _aggregate_items(
+def aggregate_bom_items_per_unit(
     items: Sequence[BOMItemSnapshot], *, bom_qty: float = 1.0
 ) -> dict[str, BOMItemSnapshot]:
+    """Aggregate BOM component lines per 1 finished-good unit in stock UOM."""
     if bom_qty <= 0:
         raise ValueError("物料清单（BOM）产出数量必须大于 0")
     aggregated: dict[str, BOMItemSnapshot] = {}
@@ -314,6 +315,9 @@ def _aggregate_items(
                 stock_uom=unit_uom,
             )
     return aggregated
+
+
+_aggregate_items = aggregate_bom_items_per_unit
 
 
 def compute_bom_version_diff(

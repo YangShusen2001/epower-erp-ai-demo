@@ -86,6 +86,7 @@ def test_frappe_doctype_report_and_workspace_metadata_are_valid() -> None:
     assert field_by_name["current_stage"]["default"] == "并行研发确认"
     assert field_by_name["spec_confirm_status"]["default"] == "待确认"
     assert field_by_name["sample_confirm_status"]["default"] == "待确认"
+    assert "无需采购" in field_by_name["pricing_status"]["options"]
     assert field_by_name["history"]["options"] == "SO Line Tracker History"
     assert field_by_name["bom_review_logs"]["options"] == "SO Line BOM Review Log"
 

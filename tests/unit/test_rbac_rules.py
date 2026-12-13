@@ -6,6 +6,7 @@ from epower_erp.rules.rbac import (
     ADMIN_ROLES,
     BUSINESS_ROLES,
     ITEM_PRICE_SENSITIVE_FIELDS,
+    MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS,
     PRIVILEGED_PURCHASING_ROLES,
     PURCHASE_ORDER_ITEM_SENSITIVE_FIELDS,
     PURCHASE_ORDER_SENSITIVE_FIELDS,
@@ -97,27 +98,61 @@ def test_tracker_view_access_allows_all_business_roles_and_blocks_guest() -> Non
 
 
 def test_strip_sensitive_purchasing_fields_protects_non_purchasing_roles() -> None:
+    assert "epower_confirmed_rate" in MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS
+    assert "epower_item_price" in MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS
+    assert "rate" in MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS
+    assert "amount" in MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS
+
     sample: dict[str, Any] = {
         "sales_order": "SO-2026-0001",
         "current_stage": "并行研发确认",
         "purchase_rate": 42.5,
         "grand_total": 4250.0,
+        "estimated_total": 4250.0,
         "linked_documents": {
             "purchase_orders": ["PO-2026-0001"],
             "po_total": 4250.0,
         },
         "items": [
-            {"item_code": "FG-001", "rate": 42.5, "base_amount": 4250.0},
+            {
+                "item_code": "FG-001",
+                "rate": 42.5,
+                "base_amount": 4250.0,
+                "confirmed_rate": 42.5,
+                "epower_confirmed_rate": 42.5,
+                "item_price": "IP-0001",
+                "epower_item_price": "IP-0001",
+                "historical_prices": [{"rate": 39.0, "supplier": "供应商A"}],
+                "latest_historical_price": 39.0,
+                "last_purchase_rate": 39.0,
+                "reference_price": 39.0,
+                "estimated_amount": 425.0,
+                "line_amount": 425.0,
+                "total_amount": 425.0,
+                "historical_price": 39.0,
+            },
         ],
     }
 
-    redacted = strip_sensitive_purchasing_fields(sample, ["销售跟单"], user="sales@epower.local")
-    assert redacted["sales_order"] == "SO-2026-0001"
-    assert redacted["current_stage"] == "并行研发确认"
-    assert "purchase_rate" not in redacted
-    assert "grand_total" not in redacted
-    assert redacted["linked_documents"] == {"purchase_orders": ["PO-2026-0001"]}
-    assert redacted["items"] == [{"item_code": "FG-001"}]
+    non_purchasing = (
+        "销售跟单",
+        "研发工程",
+        "研发项目",
+        "工程文员",
+        "结构工程师",
+        "研发主管",
+        "计划员",
+    )
+    for role in non_purchasing:
+        redacted = strip_sensitive_purchasing_fields(sample, [role], user="staff@epower.local")
+        assert redacted["sales_order"] == "SO-2026-0001"
+        assert redacted["current_stage"] == "并行研发确认"
+        assert "purchase_rate" not in redacted
+        assert "grand_total" not in redacted
+        assert "estimated_total" not in redacted
+        assert redacted["linked_documents"] == {"purchase_orders": ["PO-2026-0001"]}
+        assert redacted["items"] == [{"item_code": "FG-001"}]
+
     # Original input must not be mutated
     assert sample["purchase_rate"] == 42.5
     assert sample["items"][0]["rate"] == 42.5
@@ -127,3 +162,5 @@ def test_strip_sensitive_purchasing_fields_protects_non_purchasing_roles() -> No
         preserved = strip_sensitive_purchasing_fields(sample, [role], user="buyer@epower.local")
         assert preserved == sample
         assert preserved is not sample
+    preserved_admin = strip_sensitive_purchasing_fields(sample, [], user="Administrator")
+    assert preserved_admin == sample

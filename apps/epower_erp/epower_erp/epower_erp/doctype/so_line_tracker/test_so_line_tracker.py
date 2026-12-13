@@ -11,6 +11,15 @@ from epower_erp.api.bom_review import (
     reject_bom,
     submit_bom_for_review,
 )
+from epower_erp.api.procurement import (
+    convert_pr_to_purchase_orders,
+    generate_pr_for_tracker,
+    get_pr_pricing_workbench,
+    get_procurement_detail,
+    record_pr_item_pricing,
+    submit_purchase_order,
+    submit_purchase_orders,
+)
 from epower_erp.api.rd_workflow import (
     approve_material_release,
     return_material_release,
@@ -23,16 +32,21 @@ from epower_erp.epower_erp.report.so_line_tracking_overview.so_line_tracking_ove
     execute as execute_tracking_report,
 )
 from epower_erp.rules.bom_review import BOM_APPROVED, BOM_DRAFT, BOM_REJECTED
-from epower_erp.rules.rbac import BUSINESS_ROLES, PURCHASING_ROLES
+from epower_erp.rules.procurement import PRICING_PENDING, PRICING_READY
+from epower_erp.rules.rbac import BUSINESS_ROLES, PURCHASING_ROLES, SENSITIVE_PAYLOAD_KEYS
 from epower_erp.rules.rd_workflow import RELEASE_APPROVED, RELEASE_RETURNED
 from epower_erp.rules.so_tracking import (
     CONFIRM_APPROVED,
     CONFIRM_PENDING,
     STAGE_CANCELLED,
+    STAGE_MATERIALS_READY,
     STAGE_PARALLEL_RD,
     STAGE_PENDING_BOM,
+    STAGE_PENDING_PO,
     STAGE_PENDING_PR,
+    STAGE_PENDING_PRICING,
     STAGE_PENDING_RELEASE,
+    STAGE_PO_COMPLETED,
 )
 from epower_erp.setup.install import ensure_base_setup
 from frappe.tests.utils import FrappeTestCase
@@ -84,6 +98,7 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
     warehouse: str
     customer: str
     supplier: str
+    supplier_2: str
     selling_price_list: str
     buying_price_list: str
     fg_item_1: str
@@ -142,6 +157,7 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
 
         cls.customer = cls._ensure_customer("华东测试客户")
         cls.supplier = cls._ensure_supplier("华南测试供应商")
+        cls.supplier_2 = cls._ensure_supplier("华东测试供应商B")
         cls._ensure_fiscal_year(cls.company)
         cls.selling_price_list = cls._ensure_price_list("Standard Selling", selling=1)
         cls.buying_price_list = cls._ensure_price_list("Standard Buying", buying=1)
@@ -927,3 +943,550 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         self.assertEqual(tracker_after.current_stage, STAGE_PENDING_PR)
         self.assertEqual(tracker_after.active_bom, bom_v3)
         self.assertEqual(tracker_after.bom_review_status, BOM_APPROVED)
+
+    def _advance_tracker_to_approved_bom(
+        self, tracker_name: str, bom_items: list[dict[str, Any]]
+    ) -> str:
+        frappe.set_user(TEST_USERS["研发工程"])
+        submit_spec_confirmation(tracker_name, remark="符方通过")
+        frappe.set_user(TEST_USERS["研发项目"])
+        submit_sample_confirmation(tracker_name, remark="样板通过")
+        frappe.set_user(TEST_USERS["工程文员"])
+        approve_material_release(tracker_name, note="物料放行通过")
+
+        frappe.set_user(TEST_USERS["结构工程师"])
+        bom_name = str(create_bom_draft_for_tracker(tracker_name, items=bom_items)["bom_name"])
+        submit_bom_for_review(bom_name, revision_note="初版BOM提交")
+        frappe.set_user(TEST_USERS["研发主管"])
+        approve_bom(bom_name)
+        return bom_name
+
+    def _create_isolated_warehouse(self, name: str) -> str:
+        wh_name = frappe.db.get_value(
+            "Warehouse", {"warehouse_name": name, "company": self.company}, "name"
+        )
+        if wh_name:
+            return str(wh_name)
+        doc = frappe.get_doc(
+            {
+                "doctype": "Warehouse",
+                "warehouse_name": name,
+                "company": self.company,
+            }
+        )
+        doc.insert(ignore_permissions=True)
+        return str(doc.name)
+
+    def _assert_no_sensitive_keys(self, obj: Any, path: str = "") -> None:
+        if isinstance(obj, dict):
+            for key, val in obj.items():
+                key_path = f"{path}.{key}" if path else str(key)
+                self.assertNotIn(
+                    key,
+                    SENSITIVE_PAYLOAD_KEYS,
+                    f"Sensitive key leaked at {key_path}",
+                )
+                self._assert_no_sensitive_keys(val, key_path)
+        elif isinstance(obj, list):
+            for idx, item in enumerate(obj):
+                self._assert_no_sensitive_keys(item, f"{path}[{idx}]")
+
+    def test_pr_generation_requires_approved_bom_and_defaults_required_date(self) -> None:
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so = self._create_and_submit_two_line_so()
+        trackers = list_so_line_trackers(sales_order=so.name)
+        t1 = trackers[0]["name"]
+        t2 = trackers[1]["name"]
+        so_delivery_1 = str(trackers[0]["delivery_date"])
+
+        # Draft/unapproved BOM blocks PR generation (both API and raw Material Request insert)
+        frappe.set_user(TEST_USERS["结构工程师"])
+        bom_1 = str(
+            create_bom_draft_for_tracker(t1, items=[{"item_code": self.rm_steel, "qty": 1.0}])[
+                "bom_name"
+            ]
+        )
+
+        frappe.set_user(TEST_USERS["计划员"])
+        with self.assertRaises(frappe.ValidationError):
+            generate_pr_for_tracker(t1)
+
+        rogue_mr = frappe.get_doc(
+            {
+                "doctype": "Material Request",
+                "material_request_type": "Purchase",
+                "company": self.company,
+                "transaction_date": nowdate(),
+                "schedule_date": so_delivery_1,
+                "epower_so_line_tracker": t1,
+                "items": [
+                    {
+                        "item_code": self.rm_steel,
+                        "qty": 5,
+                        "schedule_date": so_delivery_1,
+                        "warehouse": self.warehouse,
+                    }
+                ],
+            }
+        )
+        with self.assertRaises(frappe.ValidationError):
+            rogue_mr.insert()
+
+        # Non-planner roles cannot generate PR even after BOM approval
+        frappe.set_user(TEST_USERS["研发工程"])
+        submit_spec_confirmation(t1, remark="符方通过")
+        frappe.set_user(TEST_USERS["研发项目"])
+        submit_sample_confirmation(t1, remark="样板通过")
+        frappe.set_user(TEST_USERS["工程文员"])
+        approve_material_release(t1, note="物料放行通过")
+        frappe.set_user(TEST_USERS["结构工程师"])
+        submit_bom_for_review(bom_1, revision_note="初版BOM提交")
+        frappe.set_user(TEST_USERS["研发主管"])
+        approve_bom(bom_1)
+
+        self._advance_tracker_to_approved_bom(t2, [{"item_code": self.rm_screw, "qty": 2.0}])
+
+        for bad_role in ("销售跟单", "开发采购", "执行采购"):
+            frappe.set_user(TEST_USERS[bad_role])
+            with self.assertRaises(frappe.PermissionError):
+                generate_pr_for_tracker(t1)
+
+        # Line 1 with blank required_date falls back to SO delivery_date
+        frappe.set_user(TEST_USERS["计划员"])
+        pr1_res = generate_pr_for_tracker(t1, required_date="")
+        self.assertFalse(pr1_res["materials_ready"])
+        self.assertEqual(pr1_res["required_date"], so_delivery_1)
+        self.assertEqual(pr1_res["current_stage"], STAGE_PENDING_PRICING)
+        mr1 = frappe.get_doc("Material Request", pr1_res["material_request"])
+        self.assertEqual(str(mr1.schedule_date), so_delivery_1)
+
+        # Duplicate PR generation is blocked
+        with self.assertRaises(frappe.ValidationError):
+            generate_pr_for_tracker(t1)
+
+        # Line 2 with explicit planner required_date uses planner's date
+        custom_req_date = add_days(nowdate(), 10)
+        pr2_res = generate_pr_for_tracker(t2, required_date=custom_req_date)
+        self.assertEqual(pr2_res["required_date"], custom_req_date)
+        mr2 = frappe.get_doc("Material Request", pr2_res["material_request"])
+        self.assertEqual(str(mr2.schedule_date), custom_req_date)
+
+    def test_net_shortage_reads_native_stock_entry_bin_and_on_time_po_and_short_circuits(
+        self,
+    ) -> None:
+        frappe.set_user("Administrator")
+        item_a = self._ensure_item("TEST-NS-ITEM-A", "净缺口测试板材A")
+        item_b = self._ensure_item("TEST-NS-ITEM-B", "净缺口测试标准件B")
+        item_c = self._ensure_item("TEST-NS-ITEM-C", "齐料测试标准件C")
+        isolated_wh = self._create_isolated_warehouse("Epower NetShortage Test WH")
+        stock_adj_account = frappe.db.get_value(
+            "Account",
+            {"company": self.company, "account_type": "Stock Adjustment", "is_group": 0},
+            "name",
+        )
+
+        # Record opening stock via native ERPNext Stock Entry (Material Receipt) -> Bin.actual_qty
+        se = frappe.get_doc(
+            {
+                "doctype": "Stock Entry",
+                "stock_entry_type": "Material Receipt",
+                "company": self.company,
+                "posting_date": nowdate(),
+                "items": [
+                    {
+                        "item_code": item_a,
+                        "qty": 30,
+                        "t_warehouse": isolated_wh,
+                        "basic_rate": 10,
+                        **({"expense_account": stock_adj_account} if stock_adj_account else {}),
+                    },
+                    {
+                        "item_code": item_b,
+                        "qty": 200,
+                        "t_warehouse": isolated_wh,
+                        "basic_rate": 2,
+                        **({"expense_account": stock_adj_account} if stock_adj_account else {}),
+                    },
+                    {
+                        "item_code": item_c,
+                        "qty": 100,
+                        "t_warehouse": isolated_wh,
+                        "basic_rate": 5,
+                        **({"expense_account": stock_adj_account} if stock_adj_account else {}),
+                    },
+                ],
+            }
+        )
+        se.insert(ignore_permissions=True)
+        se.submit()
+
+        # Verify Bin.actual_qty populated natively
+        bin_qty_a = float(
+            frappe.db.get_value(
+                "Bin", {"item_code": item_a, "warehouse": isolated_wh}, "actual_qty"
+            )
+            or 0
+        )
+        self.assertGreaterEqual(bin_qty_a, 30.0)
+
+        req_date = add_days(nowdate(), 14)
+        # Create two open submitted POs for item_a: one on-time (+15), one late (+50 after req_date)
+        on_time_po = frappe.get_doc(
+            {
+                "doctype": "Purchase Order",
+                "supplier": self.supplier,
+                "company": self.company,
+                "transaction_date": nowdate(),
+                "schedule_date": add_days(nowdate(), 10),
+                "buying_price_list": self.buying_price_list,
+                "items": [
+                    {
+                        "item_code": item_a,
+                        "qty": 15,
+                        "rate": 10,
+                        "schedule_date": add_days(nowdate(), 10),
+                        "warehouse": isolated_wh,
+                    }
+                ],
+            }
+        )
+        on_time_po.insert(ignore_permissions=True)
+        on_time_po.flags.mute_emails = True
+        on_time_po.submit()
+
+        late_po = frappe.get_doc(
+            {
+                "doctype": "Purchase Order",
+                "supplier": self.supplier,
+                "company": self.company,
+                "transaction_date": nowdate(),
+                "schedule_date": add_days(nowdate(), 25),
+                "buying_price_list": self.buying_price_list,
+                "items": [
+                    {
+                        "item_code": item_a,
+                        "qty": 50,
+                        "rate": 10,
+                        "schedule_date": add_days(nowdate(), 25),
+                        "warehouse": isolated_wh,
+                    }
+                ],
+            }
+        )
+        late_po.insert(ignore_permissions=True)
+        late_po.flags.mute_emails = True
+        late_po.submit()
+
+        # Line 1: item_a (gross 50*2=100 -> shortage 100-30-15=55) & item_b (gross 50 -> shortage 0)
+        # Line 2: item_c (gross 80*1=80 <= 100 stock -> all 0 -> 齐料完成)
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so = self._create_and_submit_two_line_so()
+        trackers = list_so_line_trackers(sales_order=so.name)
+        t1 = trackers[0]["name"]
+        t2 = trackers[1]["name"]
+
+        self._advance_tracker_to_approved_bom(
+            t1,
+            [
+                {"item_code": item_a, "qty": 2.0},
+                {"item_code": item_b, "qty": 1.0},
+            ],
+        )
+        self._advance_tracker_to_approved_bom(t2, [{"item_code": item_c, "qty": 1.0}])
+
+        frappe.set_user(TEST_USERS["计划员"])
+        pr_res = generate_pr_for_tracker(t1, required_date=req_date)
+        self.assertFalse(pr_res["materials_ready"])
+        self.assertEqual(len(pr_res["shortage_lines"]), 1)
+        shortage_a = pr_res["shortage_lines"][0]
+        self.assertEqual(shortage_a["item_code"], item_a)
+        self.assertAlmostEqual(float(shortage_a["gross_qty"]), 100.0)
+        self.assertAlmostEqual(float(shortage_a["available_qty"]), 30.0)
+        self.assertAlmostEqual(float(shortage_a["on_time_ordered_qty"]), 15.0)
+        self.assertAlmostEqual(float(shortage_a["net_shortage"]), 55.0)
+
+        mr_doc = frappe.get_doc("Material Request", pr_res["material_request"])
+        self.assertEqual([r.item_code for r in mr_doc.items], [item_a])
+        self.assertAlmostEqual(float(mr_doc.items[0].qty), 55.0)
+
+        # Line 2: zero net shortage -> short-circuit to 齐料完成 with zero Material Request created
+        mr_count_before = frappe.db.count("Material Request", {"epower_so_line_tracker": t2})
+        ready_res = generate_pr_for_tracker(t2, required_date=req_date)
+        self.assertTrue(ready_res["materials_ready"])
+        self.assertIsNone(ready_res["material_request"])
+        self.assertEqual(ready_res["current_stage"], STAGE_MATERIALS_READY)
+        self.assertEqual(
+            frappe.db.count("Material Request", {"epower_so_line_tracker": t2}),
+            mr_count_before,
+        )
+
+    def test_sourcing_pricing_reference_hard_po_gate_supplier_split_merge_and_submit(
+        self,
+    ) -> None:
+        frappe.set_user("Administrator")
+        item_1 = self._ensure_item("TEST-PR-ITEM-1", "核价测试铝板1")
+        item_2 = self._ensure_item("TEST-PR-ITEM-2", "核价测试铜套2")
+        item_3 = self._ensure_item("TEST-PR-ITEM-3", "核价测试弹簧3")
+
+        # Historical buying Item Price exists ONLY as read-only reference
+        frappe.get_doc(
+            {
+                "doctype": "Item Price",
+                "item_code": item_1,
+                "price_list": self.buying_price_list,
+                "buying": 1,
+                "supplier": self.supplier,
+                "currency": "CNY",
+                "price_list_rate": 9.9,
+            }
+        ).insert(ignore_permissions=True)
+
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so = self._create_and_submit_two_line_so()
+        trackers = list_so_line_trackers(sales_order=so.name)
+        t1 = trackers[0]["name"]
+        t2 = trackers[1]["name"]
+
+        self._advance_tracker_to_approved_bom(
+            t1,
+            [
+                {"item_code": item_1, "qty": 1.0},
+                {"item_code": item_2, "qty": 2.0},
+                {"item_code": item_3, "qty": 1.0},
+            ],
+        )
+        self._advance_tracker_to_approved_bom(t2, [{"item_code": item_1, "qty": 1.0}])
+
+        frappe.set_user(TEST_USERS["计划员"])
+        generate_pr_for_tracker(t1)
+        generate_pr_for_tracker(t2)
+
+        # 开发采购 sees historical reference price (9.9); confirmed_rate remains None
+        frappe.set_user(TEST_USERS["开发采购"])
+        wb = get_pr_pricing_workbench(t1)
+        wb_item1 = next(row for row in wb["items"] if row["item_code"] == item_1)
+        self.assertIsNone(wb_item1["confirmed_rate"])
+        self.assertTrue(
+            any(abs(float(ref["rate"]) - 9.9) < 1e-6 for ref in wb_item1["historical_prices"])
+        )
+
+        # Hard gate: 执行采购 cannot convert PR to PO before prices & suppliers are confirmed
+        frappe.set_user(TEST_USERS["执行采购"])
+        with self.assertRaises(frappe.ValidationError):
+            convert_pr_to_purchase_orders(tracker_name=t1)
+        blocked_detail = get_so_line_tracker_detail(t1)
+        self.assertIn("禁止执行采购", blocked_detail["blocking_reason"])
+        self.assertEqual(blocked_detail["current_stage"], STAGE_PENDING_PRICING)
+
+        # Non-sourcing roles cannot record pricing; invalid price or empty supplier rejected
+        with self.assertRaises(frappe.PermissionError):
+            record_pr_item_pricing(
+                t1,
+                [{"item_code": item_1, "unit_price": 12.0, "supplier": self.supplier}],
+            )
+
+        frappe.set_user(TEST_USERS["开发采购"])
+        with self.assertRaises(frappe.ValidationError):
+            record_pr_item_pricing(
+                t1,
+                [{"item_code": item_1, "unit_price": 0, "supplier": self.supplier}],
+            )
+        with self.assertRaises(frappe.ValidationError):
+            record_pr_item_pricing(
+                t1,
+                [{"item_code": item_1, "unit_price": 12.0, "supplier": "  "}],
+            )
+
+        # Partial pricing keeps tracker in 待单价录入
+        partial_res = record_pr_item_pricing(
+            t1,
+            [{"item_code": item_1, "unit_price": 12.5, "supplier": self.supplier}],
+        )
+        self.assertFalse(partial_res["is_ready"])
+        self.assertEqual(partial_res["current_stage"], STAGE_PENDING_PRICING)
+        self.assertEqual(partial_res["pricing_status"], PRICING_PENDING)
+
+        # Complete pricing on t1: item_1 & item_3 -> supplier A, item_2 -> supplier B
+        full_res = record_pr_item_pricing(
+            t1,
+            [
+                {"item_code": item_2, "unit_price": 25.0, "supplier": self.supplier_2},
+                {"item_code": item_3, "unit_price": 8.0, "supplier": self.supplier},
+            ],
+        )
+        self.assertTrue(full_res["is_ready"])
+        self.assertEqual(full_res["current_stage"], STAGE_PENDING_PO)
+        self.assertEqual(full_res["pricing_status"], PRICING_READY)
+
+        # Direct PO with zero rate or linked to an unpriced PR line is hard-blocked
+        frappe.set_user(TEST_USERS["执行采购"])
+        mr1 = frappe.get_doc(
+            "Material Request", frappe.get_value("SO Line Tracker", t1, "material_request")
+        )
+        mr2 = frappe.get_doc(
+            "Material Request", frappe.get_value("SO Line Tracker", t2, "material_request")
+        )
+        zero_rate_po = frappe.get_doc(
+            {
+                "doctype": "Purchase Order",
+                "supplier": self.supplier_2,
+                "company": self.company,
+                "transaction_date": nowdate(),
+                "schedule_date": add_days(nowdate(), 7),
+                "buying_price_list": self.buying_price_list,
+                "items": [
+                    {
+                        "item_code": self.rm_gasket,
+                        "qty": 5,
+                        "rate": 0.0,
+                        "schedule_date": add_days(nowdate(), 7),
+                        "warehouse": self.warehouse,
+                    }
+                ],
+            }
+        )
+        zero_rate_po.insert(ignore_permissions=True)
+        with self.assertRaises(frappe.ValidationError):
+            zero_rate_po.submit()
+
+        bypass_pr_po = frappe.get_doc(
+            {
+                "doctype": "Purchase Order",
+                "supplier": self.supplier,
+                "company": self.company,
+                "transaction_date": nowdate(),
+                "schedule_date": add_days(nowdate(), 7),
+                "buying_price_list": self.buying_price_list,
+                "epower_so_line_tracker": t2,
+                "epower_source_material_request": mr2.name,
+                "items": [
+                    {
+                        "item_code": mr2.items[0].item_code,
+                        "qty": mr2.items[0].qty,
+                        "rate": 15.0,
+                        "schedule_date": add_days(nowdate(), 7),
+                        "warehouse": self.warehouse,
+                    }
+                ],
+            }
+        )
+        with self.assertRaises(frappe.ValidationError):
+            bypass_pr_po.insert(ignore_permissions=True)
+
+        # Supplier-based PO split on t1: 2 POs (Supplier A gets 2 items, Supplier B gets 1 item)
+        conv_res = convert_pr_to_purchase_orders(tracker_name=t1)
+        created_pos = conv_res["purchase_orders"]
+        self.assertEqual(len(created_pos), 2)
+        by_sup = {po["supplier"]: po for po in created_pos}
+        self.assertEqual(by_sup[self.supplier]["item_count"], 2)
+        self.assertEqual(by_sup[self.supplier_2]["item_count"], 1)
+
+        # Duplicate conversion blocked
+        with self.assertRaises(frappe.ValidationError):
+            convert_pr_to_purchase_orders(tracker_name=t1)
+
+        # Submit PO 1 -> tracker stays in 待执行采购 listing remaining PO 2; verify zero emails sent
+        email_count_before = frappe.db.count("Email Queue")
+        submit_purchase_order(by_sup[self.supplier]["name"])
+        mid_detail = get_so_line_tracker_detail(t1)
+        self.assertEqual(mid_detail["current_stage"], STAGE_PENDING_PO)
+        self.assertIn(by_sup[self.supplier_2]["name"], mid_detail["blocking_reason"])
+
+        # Submit PO 2 -> advances to 采购完成 with both POs linked and zero Email Queue entries
+        submit_purchase_order(by_sup[self.supplier_2]["name"])
+        self.assertEqual(frappe.db.count("Email Queue"), email_count_before)
+        done_detail = get_so_line_tracker_detail(t1)
+        self.assertEqual(done_detail["current_stage"], STAGE_PO_COMPLETED)
+        self.assertEqual(
+            set(done_detail["linked_documents"]["purchase_orders"]),
+            {by_sup[self.supplier]["name"], by_sup[self.supplier_2]["name"]},
+        )
+
+        # Multi-PR merge test on t2 + a third tracker sharing self.supplier
+        frappe.set_user("Administrator")
+        item_4 = self._ensure_item("TEST-PR-ITEM-4", "核价测试垫圈4")
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so_extra = self._create_and_submit_two_line_so()
+        t_extra = list_so_line_trackers(sales_order=so_extra.name)[0]["name"]
+        self._advance_tracker_to_approved_bom(t_extra, [{"item_code": item_4, "qty": 1.0}])
+        frappe.set_user(TEST_USERS["计划员"])
+        generate_pr_for_tracker(t_extra)
+
+        frappe.set_user(TEST_USERS["开发采购"])
+        record_pr_item_pricing(
+            t2, [{"item_code": item_1, "unit_price": 12.5, "supplier": self.supplier}]
+        )
+        record_pr_item_pricing(
+            t_extra, [{"item_code": item_4, "unit_price": 8.0, "supplier": self.supplier}]
+        )
+
+        frappe.set_user(TEST_USERS["执行采购"])
+        merged_conv = convert_pr_to_purchase_orders(tracker_names=[t2, t_extra])
+        self.assertEqual(len(merged_conv["purchase_orders"]), 1)
+        merged_po_name = merged_conv["purchase_orders"][0]["name"]
+        self.assertEqual(merged_conv["purchase_orders"][0]["item_count"], 2)
+
+        submit_purchase_orders([merged_po_name])
+        self.assertEqual(
+            get_so_line_tracker_detail(t2)["current_stage"], STAGE_PO_COMPLETED
+        )
+        self.assertEqual(
+            get_so_line_tracker_detail(t_extra)["current_stage"], STAGE_PO_COMPLETED
+        )
+
+        self.assertEqual(len(mr1.items), 3)
+
+    def test_procurement_apis_and_docs_strictly_hide_prices_and_po_amounts_for_non_purchasing_roles(
+        self,
+    ) -> None:
+        frappe.set_user(TEST_USERS["销售跟单"])
+        so = self._create_and_submit_two_line_so()
+        t1 = list_so_line_trackers(sales_order=so.name)[0]["name"]
+        self._advance_tracker_to_approved_bom(t1, [{"item_code": self.rm_steel, "qty": 1.0}])
+
+        frappe.set_user(TEST_USERS["计划员"])
+        generate_pr_for_tracker(t1)
+
+        frappe.set_user(TEST_USERS["开发采购"])
+        record_pr_item_pricing(
+            t1, [{"item_code": self.rm_steel, "unit_price": 47.35, "supplier": self.supplier}]
+        )
+
+        frappe.set_user(TEST_USERS["执行采购"])
+        conv = convert_pr_to_purchase_orders(tracker_name=t1)
+        po_name = conv["purchase_orders"][0]["name"]
+        submit_purchase_order(po_name)
+
+        non_purchasing = tuple(
+            role for role in BUSINESS_ROLES if role not in PURCHASING_ROLES
+        )
+        for role in non_purchasing:
+            frappe.set_user(TEST_USERS[role])
+            with self.assertRaises(frappe.PermissionError):
+                get_pr_pricing_workbench(t1)
+
+            proc_detail = get_procurement_detail(t1)
+            self._assert_no_sensitive_keys(proc_detail)
+            self.assertNotIn("47.35", str(proc_detail))
+            self.assertEqual(len(proc_detail["purchase_orders"]), 1)
+
+            tracker_detail = get_so_line_tracker_detail(t1)
+            self._assert_no_sensitive_keys(tracker_detail)
+            self.assertNotIn("47.35", str(tracker_detail))
+
+            tracker_list = list_so_line_trackers(sales_order=so.name)
+            self._assert_no_sensitive_keys(tracker_list)
+            self.assertNotIn("47.35", str(tracker_list))
+
+            with self.assertRaises(frappe.PermissionError):
+                frappe.get_list("Purchase Order", filters={"name": po_name})
+            with self.assertRaises(frappe.PermissionError):
+                frappe.get_list("Item Price", filters={"buying": 1})
+
+        for role in ("开发采购", "执行采购", "System Manager"):
+            frappe.set_user(TEST_USERS[role])
+            wb = get_pr_pricing_workbench(t1)
+            self.assertAlmostEqual(float(wb["items"][0]["confirmed_rate"]), 47.35)
+            proc_detail = get_procurement_detail(t1)
+            self.assertAlmostEqual(float(proc_detail["items"][0]["confirmed_rate"]), 47.35)
+            self.assertGreater(float(proc_detail["purchase_orders"][0]["grand_total"]), 0.0)

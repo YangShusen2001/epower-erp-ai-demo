@@ -15,7 +15,9 @@ after_migrate = "epower_erp.setup.install.after_migrate"
 doctype_js = {
     "Sales Order": "public/js/sales_order.js",
     "BOM": ["public/js/bom_diff.js", "public/js/bom.js"],
-    "SO Line Tracker": "public/js/bom_diff.js",
+    "SO Line Tracker": ["public/js/bom_diff.js", "public/js/procurement_actions.js"],
+    "Material Request": ["public/js/procurement_actions.js", "public/js/material_request.js"],
+    "Purchase Order": "public/js/purchase_order.js",
 }
 
 doc_events = {
@@ -28,6 +30,15 @@ doc_events = {
         "on_update": "epower_erp.controllers.bom.on_bom_update",
         "before_submit": "epower_erp.controllers.bom.on_bom_before_submit",
         "on_submit": "epower_erp.controllers.bom.on_bom_submit",
+    },
+    "Material Request": {
+        "validate": "epower_erp.controllers.procurement.on_material_request_validate",
+        "before_submit": "epower_erp.controllers.procurement.on_material_request_before_submit",
+    },
+    "Purchase Order": {
+        "validate": "epower_erp.controllers.procurement.on_purchase_order_validate",
+        "before_submit": "epower_erp.controllers.procurement.on_purchase_order_before_submit",
+        "on_submit": "epower_erp.controllers.procurement.on_purchase_order_submit",
     },
 }
 

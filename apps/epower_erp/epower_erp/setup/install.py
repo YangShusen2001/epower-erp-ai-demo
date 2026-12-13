@@ -9,6 +9,7 @@ from frappe.permissions import add_permission, update_permission_property
 from epower_erp.rules.rbac import (
     BUSINESS_ROLES,
     ITEM_PRICE_SENSITIVE_FIELDS,
+    MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS,
     PURCHASE_ORDER_ITEM_SENSITIVE_FIELDS,
     PURCHASE_ORDER_SENSITIVE_FIELDS,
     PURCHASING_ROLES,
@@ -187,13 +188,106 @@ def _ensure_role_permissions() -> None:
     )
     _grant_docperm("File", "System Manager", permlevel=0, read=1, write=1, create=1, delete=1)
 
-    # 4. Defense-in-depth: strip any Custom DocPerm on PO / Item Price for non-purchasing roles
+    # 3d. Ticket 03: Net-shortage PR, sourcing pricing, and PO split/submit permissions
+    _grant_docperm("BOM", "计划员", permlevel=0, read=1, report=1)
+    _grant_docperm("Bin", "计划员", permlevel=0, read=1, report=1)
+    _grant_docperm("Stock Entry", "计划员", permlevel=0, read=1, report=1)
+    _grant_docperm(
+        "Material Request",
+        "计划员",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        submit=1,
+        cancel=1,
+        report=1,
+        print=1,
+    )
+
+    _grant_docperm("BOM", "开发采购", permlevel=0, read=1)
+    _grant_docperm("Item Group", "开发采购", permlevel=0, read=1)
+    _grant_docperm(
+        "Material Request",
+        "开发采购",
+        permlevel=0,
+        read=1,
+        write=1,
+        report=1,
+        print=1,
+    )
+    _grant_docperm("Material Request", "开发采购", permlevel=1, read=1, write=1)
+
+    _grant_docperm("BOM", "执行采购", permlevel=0, read=1)
+    _grant_docperm("Item Group", "执行采购", permlevel=0, read=1)
+    _grant_docperm("Cost Center", "执行采购", permlevel=0, read=1)
+    _grant_docperm("Account", "执行采购", permlevel=0, read=1)
+    _grant_docperm("Tax Category", "执行采购", permlevel=0, read=1)
+    _grant_docperm("Terms and Conditions", "执行采购", permlevel=0, read=1)
+    _grant_docperm(
+        "Material Request",
+        "执行采购",
+        permlevel=0,
+        read=1,
+        write=1,
+        report=1,
+        print=1,
+    )
+    _grant_docperm("Material Request", "执行采购", permlevel=1, read=1, write=1)
+
+    _grant_docperm(
+        "Material Request",
+        "System Manager",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        submit=1,
+        cancel=1,
+        delete=1,
+        report=1,
+        print=1,
+    )
+    _grant_docperm("Material Request", "System Manager", permlevel=1, read=1, write=1)
+    _grant_docperm(
+        "Stock Entry",
+        "System Manager",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        submit=1,
+        cancel=1,
+        delete=1,
+        report=1,
+    )
+    _grant_docperm("Bin", "System Manager", permlevel=0, read=1, report=1)
+    _grant_docperm(
+        "Supplier",
+        "System Manager",
+        permlevel=0,
+        read=1,
+        write=1,
+        create=1,
+        delete=1,
+        report=1,
+    )
+
+    # 4. Defense-in-depth: strip any Custom DocPerm on PO / Item Price (and MR permlevel 1)
     non_purchasing_roles = [r for r in BUSINESS_ROLES if r not in PURCHASING_ROLES]
     if non_purchasing_roles:
         frappe.db.delete(
             "Custom DocPerm",
             {
                 "parent": ["in", ["Purchase Order", "Item Price"]],
+                "role": ["in", non_purchasing_roles],
+            },
+        )
+        frappe.db.delete(
+            "Custom DocPerm",
+            {
+                "parent": "Material Request",
+                "permlevel": 1,
                 "role": ["in", non_purchasing_roles],
             },
         )
@@ -233,6 +327,8 @@ def _ensure_sensitive_field_permlevels() -> None:
         _ensure_field_permlevel("Purchase Order Item", fieldname, permlevel=1)
     for fieldname in ITEM_PRICE_SENSITIVE_FIELDS:
         _ensure_field_permlevel("Item Price", fieldname, permlevel=1)
+    for fieldname in MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS:
+        _ensure_field_permlevel("Material Request Item", fieldname, permlevel=1)
 
 
 def _ensure_chinese_locale() -> None:
@@ -373,10 +469,145 @@ def _ensure_bom_custom_fields() -> None:
     create_custom_fields(custom_fields, ignore_validate=True, update=True)
 
 
+def _ensure_procurement_custom_fields() -> None:
+    custom_fields: dict[str, list[dict[str, object]]] = {}
+    if frappe.db.exists("DocType", "Material Request"):
+        custom_fields["Material Request"] = [
+            {
+                "fieldname": "epower_section",
+                "fieldtype": "Section Break",
+                "label": "协同追踪信息",
+                "insert_after": "schedule_date",
+            },
+            {
+                "fieldname": "epower_so_line_tracker",
+                "fieldtype": "Link",
+                "label": "关联销售订单行追踪",
+                "options": "SO Line Tracker",
+                "read_only": 1,
+                "insert_after": "epower_section",
+            },
+            {
+                "fieldname": "epower_source_bom",
+                "fieldtype": "Link",
+                "label": "来源物料清单（BOM）",
+                "options": "BOM",
+                "read_only": 1,
+                "insert_after": "epower_so_line_tracker",
+            },
+        ]
+    if frappe.db.exists("DocType", "Material Request Item"):
+        custom_fields["Material Request Item"] = [
+            {
+                "fieldname": "epower_gross_qty",
+                "fieldtype": "Float",
+                "label": "毛需求数量",
+                "read_only": 1,
+                "insert_after": "qty",
+            },
+            {
+                "fieldname": "epower_available_qty",
+                "fieldtype": "Float",
+                "label": "核算可用库存",
+                "read_only": 1,
+                "insert_after": "epower_gross_qty",
+            },
+            {
+                "fieldname": "epower_on_time_ordered_qty",
+                "fieldtype": "Float",
+                "label": "核算准时在途",
+                "read_only": 1,
+                "insert_after": "epower_available_qty",
+            },
+            {
+                "fieldname": "epower_designated_supplier",
+                "fieldtype": "Link",
+                "label": "指定供应商",
+                "options": "Supplier",
+                "allow_on_submit": 1,
+                "insert_after": "epower_on_time_ordered_qty",
+            },
+            {
+                "fieldname": "epower_confirmed_rate",
+                "fieldtype": "Currency",
+                "label": "核定采购单价",
+                "allow_on_submit": 1,
+                "permlevel": 1,
+                "insert_after": "epower_designated_supplier",
+            },
+            {
+                "fieldname": "epower_item_price",
+                "fieldtype": "Link",
+                "label": "关联采购价目",
+                "options": "Item Price",
+                "read_only": 1,
+                "allow_on_submit": 1,
+                "permlevel": 1,
+                "insert_after": "epower_confirmed_rate",
+            },
+            {
+                "fieldname": "epower_price_confirmed_by",
+                "fieldtype": "Link",
+                "label": "核价人",
+                "options": "User",
+                "read_only": 1,
+                "allow_on_submit": 1,
+                "insert_after": "epower_item_price",
+            },
+            {
+                "fieldname": "epower_price_confirmed_at",
+                "fieldtype": "Datetime",
+                "label": "核价时间",
+                "read_only": 1,
+                "allow_on_submit": 1,
+                "insert_after": "epower_price_confirmed_by",
+            },
+        ]
+    if frappe.db.exists("DocType", "Purchase Order"):
+        custom_fields["Purchase Order"] = [
+            {
+                "fieldname": "epower_section",
+                "fieldtype": "Section Break",
+                "label": "协同追踪信息",
+                "insert_after": "schedule_date",
+            },
+            {
+                "fieldname": "epower_so_line_tracker",
+                "fieldtype": "Link",
+                "label": "关联销售订单行追踪",
+                "options": "SO Line Tracker",
+                "read_only": 1,
+                "insert_after": "epower_section",
+            },
+            {
+                "fieldname": "epower_source_material_request",
+                "fieldtype": "Link",
+                "label": "来源采购请购单（PR）",
+                "options": "Material Request",
+                "read_only": 1,
+                "insert_after": "epower_so_line_tracker",
+            },
+        ]
+    if frappe.db.exists("DocType", "Purchase Order Item"):
+        custom_fields["Purchase Order Item"] = [
+            {
+                "fieldname": "epower_so_line_tracker",
+                "fieldtype": "Link",
+                "label": "关联销售订单行追踪",
+                "options": "SO Line Tracker",
+                "read_only": 1,
+                "insert_after": "material_request_item",
+            },
+        ]
+    if custom_fields:
+        create_custom_fields(custom_fields, ignore_validate=True, update=True)
+
+
 def ensure_base_setup(commit: bool = False) -> None:
     """Idempotently configure the 9 business roles, RBAC isolation, and Chinese locale."""
     _ensure_roles()
     _ensure_bom_custom_fields()
+    _ensure_procurement_custom_fields()
     _ensure_role_permissions()
     _ensure_sensitive_field_permlevels()
     _ensure_chinese_locale()

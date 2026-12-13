@@ -287,7 +287,7 @@
    "fieldname": "pricing_status",
    "fieldtype": "Select",
    "label": "单价录入状态",
-   "options": "未开始\n待录入\n已齐备"
+   "options": "未开始\n待录入\n已齐备\n无需采购"
   },
   {
    "fieldname": "linked_purchase_orders",

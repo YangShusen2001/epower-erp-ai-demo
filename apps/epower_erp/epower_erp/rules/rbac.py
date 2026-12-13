@@ -52,16 +52,35 @@ PURCHASE_ORDER_ITEM_SENSITIVE_FIELDS: tuple[str, ...] = (
 
 ITEM_PRICE_SENSITIVE_FIELDS: tuple[str, ...] = ("price_list_rate",)
 
+MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS: tuple[str, ...] = (
+    "rate",
+    "amount",
+    "epower_confirmed_rate",
+    "epower_item_price",
+)
+
 SENSITIVE_PAYLOAD_KEYS: frozenset[str] = frozenset(
     {
         *PURCHASE_ORDER_SENSITIVE_FIELDS,
         *PURCHASE_ORDER_ITEM_SENSITIVE_FIELDS,
         *ITEM_PRICE_SENSITIVE_FIELDS,
+        *MATERIAL_REQUEST_ITEM_SENSITIVE_FIELDS,
         "purchase_rate",
         "purchase_unit_price",
         "unit_price",
         "po_amount",
         "po_total",
+        "confirmed_rate",
+        "historical_prices",
+        "historical_price",
+        "latest_historical_price",
+        "last_purchase_rate",
+        "reference_price",
+        "estimated_amount",
+        "estimated_total",
+        "line_amount",
+        "total_amount",
+        "item_price",
     }
 )
 

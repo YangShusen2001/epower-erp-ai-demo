@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 
 from epower_erp.controllers.common import get_tracker_or_throw
-from epower_erp.rules.rbac import can_access_tracker_view
+from epower_erp.rules.rbac import can_access_tracker_view, strip_sensitive_purchasing_fields
 from epower_erp.rules.so_tracking import build_tracker_view_payload
 
 TRACKER_FIELDS: tuple[str, ...] = (
@@ -170,4 +170,4 @@ def get_so_line_tracker_detail(tracker_name: str) -> dict[str, Any]:
         if active_bom_name and frappe.db.exists("BOM", active_bom_name)
         else None
     )
-    return payload
+    return strip_sensitive_purchasing_fields(payload, roles=roles, user=user)

@@ -84,6 +84,12 @@ def get_columns() -> list[dict[str, Any]]:
             "width": 140,
         },
         {
+            "label": _("单价录入状态"),
+            "fieldname": "pricing_status",
+            "fieldtype": "Data",
+            "width": 100,
+        },
+        {
             "label": _("关联采购订单（PO）"),
             "fieldname": "linked_purchase_orders",
             "fieldtype": "Data",
