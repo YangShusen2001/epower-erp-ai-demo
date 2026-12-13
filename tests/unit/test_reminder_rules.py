@@ -154,9 +154,7 @@ def test_compute_active_reminder_nodes_and_timer_sync_planning() -> None:
             }
         )
     )
-    assert [(n.node_key, n.owner_role) for n in release_nodes] == [
-        ("material_release", "工程文员")
-    ]
+    assert [(n.node_key, n.owner_role) for n in release_nodes] == [("material_release", "工程文员")]
 
     bom_draft_nodes = compute_active_reminder_nodes(
         TrackerReminderSnapshot(
@@ -168,9 +166,7 @@ def test_compute_active_reminder_nodes_and_timer_sync_planning() -> None:
             }
         )
     )
-    assert [(n.node_key, n.owner_role) for n in bom_draft_nodes] == [
-        ("bom_draft", "结构工程师")
-    ]
+    assert [(n.node_key, n.owner_role) for n in bom_draft_nodes] == [("bom_draft", "结构工程师")]
     # Creating a draft BOM does not break the bom_draft reset_token
     bom_init_nodes = compute_active_reminder_nodes(
         TrackerReminderSnapshot(
@@ -211,9 +207,7 @@ def test_compute_active_reminder_nodes_and_timer_sync_planning() -> None:
             }
         )
     )
-    assert [(n.node_key, n.owner_role) for n in bom_review_nodes] == [
-        ("bom_review", "研发主管")
-    ]
+    assert [(n.node_key, n.owner_role) for n in bom_review_nodes] == [("bom_review", "研发主管")]
 
     for stage, key, role in (
         (STAGE_PENDING_PR, "pr_generation", "计划员"),
@@ -228,9 +222,7 @@ def test_compute_active_reminder_nodes_and_timer_sync_planning() -> None:
     for terminal in (STAGE_MATERIALS_READY, STAGE_PO_COMPLETED, STAGE_CANCELLED):
         assert (
             compute_active_reminder_nodes(
-                TrackerReminderSnapshot(
-                    **{**parallel_snap.__dict__, "current_stage": terminal}
-                )
+                TrackerReminderSnapshot(**{**parallel_snap.__dict__, "current_stage": terminal})
             )
             == ()
         )
@@ -402,3 +394,32 @@ def test_templates_redaction_and_channel_adapters() -> None:
     )
     assert w_dup.deduplicated is True
     assert len(calls) == 2
+
+
+def test_revision_clock_survives_upstream_progress() -> None:
+    from dataclasses import replace
+
+    from epower_erp.rules.bom_review import BOM_REJECTED
+
+    snap = TrackerReminderSnapshot(
+        "T",
+        "SO",
+        "L",
+        1,
+        "C",
+        "FG",
+        "FG",
+        None,
+        STAGE_PARALLEL_RD,
+        "",
+        datetime(2026, 12, 13, 10),
+        active_bom="B2",
+        bom_review_status=BOM_REJECTED,
+    )
+    nodes = {n.node_key: n for n in compute_active_reminder_nodes(snap)}
+    assert set(nodes) == {"spec_confirm", "sample_confirm", "bom_draft"}
+    for stage in (STAGE_PENDING_RELEASE, STAGE_PENDING_BOM):
+        later = replace(snap, current_stage=stage, stage_entered_at=datetime(2026, 12, 13, 11))
+        live = {n.node_key: n for n in compute_active_reminder_nodes(later)}
+        assert live["bom_draft"] == nodes["bom_draft"]
+        assert ("material_release" in live) == (stage == STAGE_PENDING_RELEASE)

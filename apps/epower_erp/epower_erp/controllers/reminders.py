@@ -173,11 +173,11 @@ def sync_timers_for_tracker(
     current_now = get_datetime(now) if now else now_datetime()
     loaded = _load_reminder_settings()
 
-    active_rows = frappe.get_all(
-        "SO Reminder Timer",
-        filters={"so_line_tracker": tracker.name, "is_active": 1},
-        fields=list(TIMER_SELECT_FIELDS),
-        order_by="creation asc",
+    active_rows = frappe.db.sql(
+        f"""SELECT {", ".join(TIMER_SELECT_FIELDS)} FROM `tabSO Reminder Timer`
+            WHERE so_line_tracker=%s AND is_active=1 ORDER BY creation FOR UPDATE""",
+        (tracker.name,),
+        as_dict=True,
     )
     existing_states = [_row_to_timer_state(row) for row in active_rows]
     desired_nodes = compute_active_reminder_nodes(_tracker_to_snapshot(tracker))
@@ -192,6 +192,12 @@ def sync_timers_for_tracker(
 
     created_names: list[str] = []
     for spec in plan.to_create:
+        entered = spec.entered_at
+        if now and spec.node_key == "bom_draft" and tracker.active_bom:
+            # A rejected BOM may predate or follow the current release stage.
+            rejected = [h.event_time for h in tracker.history if h.event_type == "BOM审核驳回"]
+            if rejected:
+                entered = get_datetime(rejected[-1])
         timer_doc = frappe.get_doc(
             {
                 "doctype": "SO Reminder Timer",
@@ -204,8 +210,8 @@ def sync_timers_for_tracker(
                 "node_label": spec.node_label,
                 "owner_role": spec.owner_role,
                 "reset_token": spec.reset_token,
-                "entered_at": spec.entered_at,
-                "next_remind_at": spec.next_remind_at,
+                "entered_at": entered,
+                "next_remind_at": entered + (spec.next_remind_at - spec.entered_at),
                 "remind_count": 0,
                 "is_escalated": 0,
                 "is_active": 1,
@@ -219,6 +225,19 @@ def sync_timers_for_tracker(
         "created": created_names,
         "kept": list(plan.to_keep),
     }
+
+
+def backfill_active_timers() -> int:
+    """Reconcile existing trackers without changing a matching timer's clock."""
+    if not frappe.db.exists("DocType", "SO Reminder Timer"):
+        return 0
+    created = 0
+    for name in frappe.get_all("SO Line Tracker", pluck="name", order_by="name"):
+        tracker = frappe.get_doc("SO Line Tracker", name, for_update=True)
+        start = tracker.get("stage_entered_at") or tracker.creation
+        result = sync_timers_for_tracker(tracker, now=get_datetime(start))
+        created += len(result["created"])
+    return created
 
 
 def on_tracker_after_insert(doc: Any, method: str | None = None) -> None:
@@ -458,8 +477,7 @@ def _dispatch_message_for_timer(
                 sent_at=now,
                 dedup_key=message.dedup_key,
                 summary=(
-                    f"{message.sales_order} [{timer.node_label}] "
-                    "未配置可用收件邮箱或企微 Webhook"
+                    f"{message.sales_order} [{timer.node_label}] 未配置可用收件邮箱或企微 Webhook"
                 ),
             )
         )
@@ -494,11 +512,12 @@ def scan_and_dispatch_due_reminders(
         }
     )
 
-    timer_rows = frappe.get_all(
-        "SO Reminder Timer",
-        filters={"is_active": 1},
-        fields=list(TIMER_SELECT_FIELDS),
-        order_by="entered_at asc, name asc",
+    # Both HTTP and scheduler transactions own their rows until commit.
+    # SKIP LOCKED prevents another worker dispatching the same due interval.
+    timer_rows = frappe.db.sql(
+        f"""SELECT {", ".join(TIMER_SELECT_FIELDS)} FROM `tabSO Reminder Timer`
+            WHERE is_active=1 ORDER BY entered_at, name FOR UPDATE SKIP LOCKED""",
+        as_dict=True,
     )
 
     summary_counts = {

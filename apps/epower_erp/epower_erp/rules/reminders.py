@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 
-from epower_erp.rules.bom_review import BOM_PENDING_REVIEW
+from epower_erp.rules.bom_review import BOM_PENDING_REVIEW, BOM_REJECTED
 from epower_erp.rules.so_tracking import (
     CONFIRM_APPROVED,
     STAGE_CANCELLED,
@@ -185,6 +185,20 @@ def compute_active_reminder_nodes(
         return ()
 
     stage_token = _format_stage_token(snapshot.stage_entered_at)
+    revision: tuple[ActiveReminderNode, ...] = ()
+    if snapshot.bom_review_status == BOM_REJECTED and snapshot.active_bom.strip():
+        # The revision belongs to the cloned BOM, independent of release progress.
+        revision = (
+            ActiveReminderNode(
+                node_key="bom_draft",
+                node_label="BOM起草与修订",
+                owner_role="结构工程师",
+                action_hint="请修订被驳回的物料清单（BOM）并重新提交审核",
+                reset_token=f"{snapshot.active_bom.strip()}:{BOM_REJECTED}",
+            ),
+        )
+    if stage == STAGE_PENDING_BOM and revision:
+        return revision
     if stage == STAGE_PARALLEL_RD:
         nodes: list[ActiveReminderNode] = []
         if snapshot.spec_confirm_status != CONFIRM_APPROVED:
@@ -217,7 +231,7 @@ def compute_active_reminder_nodes(
                     reset_token=f"{snapshot.active_bom.strip()}:{BOM_PENDING_REVIEW}",
                 )
             )
-        return tuple(nodes)
+        return tuple(nodes) + revision
 
     if stage == STAGE_PENDING_RELEASE:
         release_nodes: list[ActiveReminderNode] = [
@@ -239,7 +253,7 @@ def compute_active_reminder_nodes(
                     reset_token=f"{snapshot.active_bom.strip()}:{BOM_PENDING_REVIEW}",
                 )
             )
-        return tuple(release_nodes)
+        return tuple(release_nodes) + revision
 
     if stage == STAGE_PENDING_BOM:
         bom_key = snapshot.active_bom.strip() or "init"
@@ -492,22 +506,22 @@ def render_smtp_email(message: ReminderMessage) -> RenderedEmail:
         f'<div style="margin-bottom:8px;">'
         f'<span style="background:{badge_bg};color:#FFF;padding:2px 8px;'
         f'border-radius:4px;font-weight:600;font-size:12px;">{esc(kind_label)}</span> '
-        f'<strong>{esc(message.sales_order)}</strong> 第 {message.so_item_idx} 行'
+        f"<strong>{esc(message.sales_order)}</strong> 第 {message.so_item_idx} 行"
         "</div>"
         '<table style="border-collapse:collapse;font-size:13px;line-height:1.6;">'
-        f"<tr><td style=\"color:#666;padding-right:12px;\">追踪单号</td>"
+        f'<tr><td style="color:#666;padding-right:12px;">追踪单号</td>'
         f"<td>{esc(message.tracker_name)}</td></tr>"
-        f"<tr><td style=\"color:#666;padding-right:12px;\">成品物料</td>"
+        f'<tr><td style="color:#666;padding-right:12px;">成品物料</td>'
         f"<td>{esc(message.item_code)} {esc(message.item_name)}</td></tr>"
-        f"<tr><td style=\"color:#666;padding-right:12px;\">订单交期</td>"
+        f'<tr><td style="color:#666;padding-right:12px;">订单交期</td>'
         f"<td>{esc(message.delivery_date or '-')}</td></tr>"
-        f"<tr><td style=\"color:#666;padding-right:12px;\">当前节点</td>"
+        f'<tr><td style="color:#666;padding-right:12px;">当前节点</td>'
         f"<td><strong>{esc(message.node_label)}</strong>（{esc(message.owner_role)}）</td></tr>"
-        f"<tr><td style=\"color:#666;padding-right:12px;\">持续等待</td>"
+        f'<tr><td style="color:#666;padding-right:12px;">持续等待</td>'
         f'<td style="color:{badge_bg};font-weight:600;">{message.elapsed_minutes} 分钟</td></tr>'
-        f"<tr><td style=\"color:#666;padding-right:12px;\">阻塞原因</td>"
+        f'<tr><td style="color:#666;padding-right:12px;">阻塞原因</td>'
         f"<td>{esc(message.blocking_reason or '-')}</td></tr>"
-        f"<tr><td style=\"color:#666;padding-right:12px;\">建议动作</td>"
+        f'<tr><td style="color:#666;padding-right:12px;">建议动作</td>'
         f"<td>{esc(message.action_hint)}</td></tr>"
         "</table></div>"
     )

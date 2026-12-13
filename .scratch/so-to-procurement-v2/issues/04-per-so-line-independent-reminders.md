@@ -30,3 +30,12 @@
   - `mypy apps/epower_erp/epower_erp tests/unit`: **0 issues in 61 source files**.
   - `ruff check apps/epower_erp tests`: **All checks passed**.
   - Container `bench --site erp.localhost run-tests --app epower_erp`: **Ran 14 tests in 125.171s -> OK** (zero real outbound emails/HTTP, deterministic `now` & `InMemoryRecorderChannel`).
+
+### 2026-12-13 独立审查修复与验收（待人工复核）
+
+- 基线两条待采购请购行均无计时器。迁移按阶段进入时间补建缺失节点，复跑保留计时器编号与计时进度。已取消行不建新计时器。
+- 放行前 BOM 驳回后，结构工程师的修订计时跟随修订版本。符方、样板与物料放行按各自的阶段变化，修订计时持续到重新送审。
+- 手动与定时扫描在同一入口使用 MariaDB 行锁和 SKIP LOCKED。双连接测试中，竞争扫描从等待锁超时变为跳过已锁的计时器。此机制覆盖并发扫描，不保证外部服务接收后进程崩溃时恰好投递一次。
+- 测试采用隔离网络与记录器，未向真实邮箱或企微发送。
+- 最终双层验收通过。pytest 50/50，mypy 91 个文件无错误，ruff 通过，隔离 Frappe 21/21（175.254 秒）。
+- erp.localhost 迁移后，00002-1 与 00003-1 各有一个 pr_generation 计时器，分别自 17:52:33、19:01:51 起算。再次补建后编号及起算时间不变。00004-1 已取消，无活跃计时器。调度器已恢复，外发开关为 0，邮件队列为 0。

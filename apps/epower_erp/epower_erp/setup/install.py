@@ -707,5 +707,8 @@ def after_install() -> None:
 
 
 def after_migrate() -> None:
-    """Re-apply idempotent RBAC rules and field permlevels after bench migrate."""
+    """Reconcile permissions and pending timers after schema changes."""
+    from epower_erp.controllers.reminders import backfill_active_timers
+
     ensure_base_setup(commit=False)
+    backfill_active_timers()
