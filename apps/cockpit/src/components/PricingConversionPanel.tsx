@@ -174,7 +174,7 @@ export function PricingConversionPanel({
 
           <div className="field-group">
             <label className="field-label" htmlFor="pricing-raw-text">
-              粘贴供应商非结构化报价文本
+              粘贴供应商报价文本（微信/邮件内容均可）
             </label>
             <textarea
               id="pricing-raw-text"

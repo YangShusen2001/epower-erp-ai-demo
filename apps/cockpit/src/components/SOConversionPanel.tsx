@@ -144,7 +144,7 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
   return (
     <div className="grid-2">
       <section className="card">
-        <h2 className="card-title">1. 非结构化需求输入（客户邮件 / 聊天记录 / 表格）</h2>
+        <h2 className="card-title">1. 粘贴客户下单内容或上传订单表格</h2>
         <form onSubmit={handleGenerateDraft}>
           <div className="field-group">
             <label className="field-label" htmlFor="so-raw-text">

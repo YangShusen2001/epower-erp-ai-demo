@@ -1,4 +1,4 @@
-# 离散制造 SO 到采购协同与 AI 转化系统（ERP v2 — Phase 1）
+# 离散制造 SO 到采购协同与 AI 转化系统（ERP — Phase 1）
 
 Status: ready-for-agent
 

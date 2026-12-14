@@ -18,22 +18,22 @@ export function PrivacyBanner({
     (providerMode === "default" && Boolean(providerConfig?.active_is_local));
 
   const modelLabel = effectiveLocal
-    ? providerConfig?.providers.ollama.model || "本地 Ollama"
-    : `${providerConfig?.providers.openai_compatible.provider || "外部模型"} (${
+    ? providerConfig?.providers.ollama.model || "本机离线 AI"
+    : `${providerConfig?.providers.openai_compatible.provider || "云端模型"} (${
         providerConfig?.providers.openai_compatible.model || "已配置模型"
       })`;
 
   return (
     <div className={`privacy-banner ${effectiveLocal ? "local" : ""}`} role="note">
       <div>
-        <strong>{effectiveLocal ? "本地隐私模式已启用：" : "隐私与确认提示："}</strong>
+        <strong>{effectiveLocal ? "本机离线模式已启用：" : "数据隐私与确认提醒："}</strong>
         {effectiveLocal
-          ? `输入文本/表格仅发送至本机或内网 Ollama（${modelLabel}），不经过公有云；生成结果均为“待确认草案”，必须经人工核对确认后才写入 ERPNext。`
-          : `您粘贴或上传的原始文本/表格将发送至所选模型 ${modelLabel} 进行结构化解析。如涉及敏感供应商报价或客户图纸，可一键切换本地 Ollama；所有草案绝不跳过人工确认自动落库。`}
+          ? `您输入的文本或表格仅在本机/内网 AI（${modelLabel}）中处理，不会发往外部网络；生成的都是“待确认草稿”，必须由您核对点击确认后才会写入 ERP。`
+          : `您粘贴或上传的文本/表格将发送至云端 AI（${modelLabel}）整理成草稿。如涉及敏感报价或图纸参数，可随时点击右侧切换为“本机离线 AI”；所有草稿必须由您核对确认后才会写入 ERP。`}
       </div>
       {!effectiveLocal && (
         <button type="button" className="btn" onClick={onSwitchToOllama}>
-          一键切换本地 Ollama
+          一键切换本机离线 AI
         </button>
       )}
     </div>

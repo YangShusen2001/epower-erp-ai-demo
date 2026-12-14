@@ -215,7 +215,7 @@ export function BOMConversionPanel({
               className="btn btn-primary"
               disabled={confirming || loadingDraft || !processDescription.trim()}
             >
-              {loadingDraft ? "正在检索工程知识库并生成 BOM 草案..." : "结合工程知识库（RAG）生成 BOM 草案"}
+              {loadingDraft ? "正在查找参考资料并生成 BOM 草稿..." : "结合工程参考资料生成 BOM 草稿"}
             </button>
             <span className="muted">回写仅生成草稿 BOM，仍受研发主管审核与符方/样板硬卡控约束</span>
           </div>
@@ -333,9 +333,9 @@ export function BOMConversionPanel({
           </section>
 
           <section className="card">
-            <h2 className="card-title">3. 工程知识库 RAG 命中引用片段（{convertResult.rag_citations.length} 条）</h2>
+            <h2 className="card-title">3. 本次参考的工程资料依据（{convertResult.rag_citations.length} 条）</h2>
             {convertResult.rag_citations.length === 0 ? (
-              <p className="muted">当前工程知识库暂无命中片段，请先在「工程知识库 & 审计」标签导入 SOP 或历史 BOM 案例。</p>
+              <p className="muted">当前资料库暂无匹配的参考内容，可先在「工程资料库与使用记录」页面导入工程规范或历史 BOM 案例。</p>
             ) : (
               convertResult.rag_citations.map((hit) => (
                 <div key={hit.source_id} className="citation-card">

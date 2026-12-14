@@ -1,6 +1,6 @@
 {
  "charts": [],
- "content": "[{\"id\":\"epower-header-1\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>离散制造 SO 到采购协同工作台</b></span>\",\"col\":12}},{\"id\":\"epower-shortcuts-1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"销售订单（SO）\",\"col\":4}},{\"id\":\"epower-shortcuts-2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"销售订单行追踪\",\"col\":4}},{\"id\":\"epower-shortcuts-3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"SO 行追踪总览报表\",\"col\":4}}]",
+ "content": "[{\"id\":\"epower-header-1\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>订单到采购工作台</b></span>\",\"col\":12}},{\"id\":\"epower-guide-1\",\"type\":\"paragraph\",\"data\":{\"text\":\"常用流程：① 录销售订单 → ② 研发符方/样板确认与物料放行 → ③ 起草并审核 BOM → ④ 核算库存缺口生成请购单（PR） → ⑤ 录入采购单价与供应商 → ⑥ 按供应商拆单并提交采购订单（PO）\",\"col\":12}},{\"id\":\"epower-shortcuts-1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"销售订单（录单起点）\",\"col\":4}},{\"id\":\"epower-shortcuts-2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"订单进度追踪（核心操作台）\",\"col\":4}},{\"id\":\"epower-shortcuts-3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"订单进度总览表\",\"col\":4}},{\"id\":\"epower-shortcuts-4\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"物料清单（BOM）\",\"col\":4}},{\"id\":\"epower-shortcuts-5\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"采购请购单（PR）\",\"col\":4}},{\"id\":\"epower-shortcuts-6\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"采购订单（PO）\",\"col\":4}},{\"id\":\"epower-shortcuts-7\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"催办提醒设置\",\"col\":4}},{\"id\":\"epower-shortcuts-8\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"AI 智能录单助手\",\"col\":4}}]",
  "creation": "2026-12-13 10:00:00.000000",
  "custom_blocks": [],
  "docstatus": 0,
@@ -10,9 +10,9 @@
  "icon": "workflow",
  "idx": 0,
  "is_hidden": 0,
- "label": "离散制造协同",
+ "label": "Epower ERP",
  "links": [],
- "modified": "2026-12-13 10:00:00.000000",
+ "modified": "2026-12-14 11:05:00.000000",
  "modified_by": "Administrator",
  "module": "Epower ERP",
  "name": "Epower ERP",
@@ -27,23 +27,56 @@
   {
    "color": "Blue",
    "doc_view": "List",
-   "label": "销售订单（SO）",
+   "label": "销售订单（录单起点）",
    "link_to": "Sales Order",
    "type": "DocType"
   },
   {
    "color": "Orange",
    "doc_view": "List",
-   "label": "销售订单行追踪",
+   "label": "订单进度追踪（核心操作台）",
    "link_to": "SO Line Tracker",
    "type": "DocType"
   },
   {
    "color": "Green",
-   "label": "SO 行追踪总览报表",
+   "label": "订单进度总览表",
    "link_to": "SO Line Tracking Overview",
    "type": "Report"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "物料清单（BOM）",
+   "link_to": "BOM",
+   "type": "DocType"
+  },
+  {
+   "color": "Yellow",
+   "doc_view": "List",
+   "label": "采购请购单（PR）",
+   "link_to": "Material Request",
+   "type": "DocType"
+  },
+  {
+   "color": "Purple",
+   "doc_view": "List",
+   "label": "采购订单（PO）",
+   "link_to": "Purchase Order",
+   "type": "DocType"
+  },
+  {
+   "color": "Cyan",
+   "label": "催办提醒设置",
+   "link_to": "SO Reminder Settings",
+   "type": "DocType"
+  },
+  {
+   "color": "Pink",
+   "label": "AI 智能录单助手",
+   "type": "URL",
+   "url": "http://localhost:3000"
   }
  ],
- "title": "离散制造协同"
+ "title": "Epower ERP"
 }
