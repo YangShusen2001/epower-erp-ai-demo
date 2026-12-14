@@ -8,9 +8,11 @@ from ai_service.config import AISettings
 from ai_service.interfaces.erp import ERPAdapter
 from ai_service.interfaces.knowledge import KnowledgeRetriever
 from ai_service.interfaces.llm import LLMProviderRouter
+from ai_service.interfaces.tools import ToolRegistry
 from ai_service.services.audit import AuditLogger
 from ai_service.services.conversions import ConversionService
 from ai_service.services.drafts import DraftStore
+from ai_service.services.tracking_agent import TrackingAgentService
 
 
 def get_settings(request: Request) -> AISettings:
@@ -31,6 +33,24 @@ def get_knowledge_retriever(request: Request) -> KnowledgeRetriever:
 
 def get_audit_logger(request: Request) -> AuditLogger:
     return request.app.state.audit_logger  # type: ignore[no-any-return]
+
+
+def get_tool_registry(request: Request) -> ToolRegistry:
+    return request.app.state.tool_registry  # type: ignore[no-any-return]
+
+
+def get_tracking_agent_service(
+    llm_router: Annotated[LLMProviderRouter, Depends(get_llm_router)],
+    erp_adapter: Annotated[ERPAdapter, Depends(get_erp_adapter)],
+    knowledge_retriever: Annotated[KnowledgeRetriever, Depends(get_knowledge_retriever)],
+    audit_logger: Annotated[AuditLogger, Depends(get_audit_logger)],
+) -> TrackingAgentService:
+    return TrackingAgentService(
+        llm_router=llm_router,
+        erp_adapter=erp_adapter,
+        knowledge_retriever=knowledge_retriever,
+        audit_logger=audit_logger,
+    )
 
 
 def get_conversion_service(

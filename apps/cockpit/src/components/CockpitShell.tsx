@@ -6,13 +6,14 @@ import { KnowledgePanel } from "@/components/KnowledgePanel";
 import { PricingConversionPanel } from "@/components/PricingConversionPanel";
 import { PrivacyBanner } from "@/components/PrivacyBanner";
 import { SOConversionPanel } from "@/components/SOConversionPanel";
+import { TrackingAgentPanel } from "@/components/TrackingAgentPanel";
 import type {
   ProviderConfigSummary,
   RequestedProviderMode,
   TrackerSummary,
 } from "@/lib/types";
 
-type ActiveTab = "so" | "bom" | "pricing" | "knowledge";
+type ActiveTab = "so" | "bom" | "pricing" | "tracking" | "knowledge";
 
 interface CockpitShellProps {
   erpnextUrl: string;
@@ -54,17 +55,17 @@ export function CockpitShell({ erpnextUrl }: CockpitShellProps) {
     <div className="shell">
       <header className="topbar">
         <div>
-          <h1 className="topbar-title">离散制造 ERP AI 转化驾驶舱</h1>
+          <h1 className="topbar-title">ERP 智能录单助手</h1>
           <p className="topbar-sub">
-            非结构化单据转化草案 · 本地嵌入式工程知识库（RAG） · 人工确认后写入 ERPNext
+            粘贴邮件/聊天文本或上传表格 · 自动整理成单据草稿 · 人工核对确认后写入 ERP
           </p>
         </div>
 
         <div className="topbar-controls">
           <span className={`badge ${effectiveLocal ? "badge-local" : "badge-cloud"}`}>
             {effectiveLocal
-              ? `本地模型：${providerConfig?.providers.ollama.model || "Ollama"}`
-              : `外部模型：${providerConfig?.active_provider || "deepseek"} / ${
+              ? `本机离线 AI：${providerConfig?.providers.ollama.model || "Ollama"}`
+              : `云端 AI：${providerConfig?.active_provider || "deepseek"} / ${
                   providerConfig?.active_model || "已配置"
                 }`}
           </span>
@@ -76,50 +77,57 @@ export function CockpitShell({ erpnextUrl }: CockpitShellProps) {
             value={providerMode}
             onChange={(e) => setProviderMode(e.target.value as RequestedProviderMode)}
           >
-            <option value="default">跟随环境变量默认模型</option>
-            <option value="openai_compatible">外部兼容模型（DeepSeek/Gemini/OpenAI）</option>
-            <option value="ollama">本地 Ollama（离线隐私优先）</option>
+            <option value="default">使用默认 AI 模型</option>
+            <option value="openai_compatible">云端 AI 模型（在线）</option>
+            <option value="ollama">本机离线 AI（数据不出内网）</option>
           </select>
 
           <a href={erpnextUrl} target="_blank" rel="noreferrer" className="btn">
-            打开 ERPNext 原生工作台
+            打开 ERP 主系统
           </a>
         </div>
       </header>
 
-      <nav className="tabs" aria-label="驾驶舱功能导航">
+      <nav className="tabs" aria-label="功能导航">
         <button
           type="button"
           className={`tab-btn ${activeTab === "so" ? "active" : ""}`}
           onClick={() => setActiveTab("so")}
         >
-          销售订单（SO）草案转化
+          帮我录销售订单（SO）
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "bom" ? "active" : ""}`}
           onClick={() => setActiveTab("bom")}
         >
-          物料清单（BOM）草案 + RAG
+          帮我写物料清单（BOM）
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "pricing" ? "active" : ""}`}
           onClick={() => setActiveTab("pricing")}
         >
-          采购单价录入草案
+          帮我录采购单价
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "tracking" ? "active" : ""}`}
+          onClick={() => setActiveTab("tracking")}
+        >
+          智能跟单与单单诊断
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "knowledge" ? "active" : ""}`}
           onClick={() => setActiveTab("knowledge")}
         >
-          工程知识库 & AI 审计
+          工程资料库与使用记录
         </button>
       </nav>
 
       <main className="main">
-        {activeTab !== "knowledge" && (
+        {activeTab !== "knowledge" && activeTab !== "tracking" && (
           <PrivacyBanner
             providerMode={providerMode}
             providerConfig={providerConfig}
@@ -142,6 +150,14 @@ export function CockpitShell({ erpnextUrl }: CockpitShellProps) {
             providerMode={providerMode}
             trackers={trackers}
             onWriteCompleted={() => void loadContext()}
+          />
+        )}
+        {activeTab === "tracking" && (
+          <TrackingAgentPanel
+            providerMode={providerMode}
+            providerConfig={providerConfig}
+            trackers={trackers}
+            onSwitchToOllama={() => setProviderMode("ollama")}
           />
         )}
         {activeTab === "knowledge" && <KnowledgePanel />}

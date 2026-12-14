@@ -10,7 +10,12 @@ from ai_service.interfaces.erp import ERPAdapter, ERPAdapterError, ERPNextAdapte
 from ai_service.interfaces.knowledge import KnowledgeRetriever, SQLiteHybridKnowledgeRetriever
 from ai_service.interfaces.llm import LLMProviderRouter, OpenAICompatibleLLMProvider
 from ai_service.interfaces.tools import ToolRegistry, build_default_tool_registry
-from ai_service.routers import conversions_router, health_router, knowledge_router
+from ai_service.routers import (
+    conversions_router,
+    health_router,
+    knowledge_router,
+    tracking_router,
+)
 from ai_service.services.audit import AuditLogger
 from ai_service.services.conversions import SchemaValidationError
 
@@ -108,4 +113,5 @@ def create_app(
     app.include_router(health_router)
     app.include_router(knowledge_router)
     app.include_router(conversions_router)
+    app.include_router(tracking_router)
     return app

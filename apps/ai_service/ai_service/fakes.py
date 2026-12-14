@@ -203,6 +203,7 @@ class InMemoryERPAdapter:
         self.recorded_prices: list[dict[str, Any]] = []
         self.bom_diffs: dict[str, dict[str, Any]] = {}
         self.reminders: dict[str, dict[str, Any]] = {}
+        self.shortage_previews: dict[str, dict[str, Any]] = {}
 
     def _check_auth_role(self, auth_header: str | None, *, denied_tokens: tuple[str, ...]) -> None:
         if auth_header and any(tok in auth_header for tok in denied_tokens):
@@ -234,6 +235,116 @@ class InMemoryERPAdapter:
         if tracker_name not in self.trackers:
             raise ERPAdapterError(404, f"未找到销售订单行追踪记录: {tracker_name}")
         return dict(self.trackers[tracker_name])
+
+    def get_procurement_detail(
+        self,
+        tracker_name: str,
+        *,
+        auth_header: str | None = None,
+    ) -> dict[str, Any]:
+        if tracker_name not in self.trackers:
+            raise ERPAdapterError(404, f"未找到销售订单行追踪记录: {tracker_name}")
+        tracker = self.trackers[tracker_name]
+        wb = self.workbenches.get(tracker_name)
+        is_non_purchasing = bool(
+            auth_header and any(tok in auth_header for tok in ("sales-only", "non-purchasing"))
+        )
+        items_out: list[dict[str, Any]] = []
+        missing_count = 0
+        if wb:
+            for row in wb.get("items", []):
+                has_price = bool(row.get("confirmed_rate")) and bool(row.get("designated_supplier"))
+                if not has_price:
+                    missing_count += 1
+                entry: dict[str, Any] = {
+                    "material_request_item": row.get("material_request_item", ""),
+                    "item_code": row.get("item_code", ""),
+                    "item_name": row.get("item_name", row.get("item_code", "")),
+                    "qty": float(row.get("qty") or 0.0),
+                    "uom": row.get("uom", "Nos"),
+                    "schedule_date": str(
+                        row.get("schedule_date") or wb.get("schedule_date") or ""
+                    ),
+                    "gross_qty": float(row.get("gross_qty") or row.get("qty") or 0.0),
+                    "available_qty": float(row.get("available_qty") or 0.0),
+                    "on_time_ordered_qty": float(row.get("on_time_ordered_qty") or 0.0),
+                    "designated_supplier": str(row.get("designated_supplier") or ""),
+                    "is_priced": has_price,
+                }
+                if not is_non_purchasing:
+                    entry["confirmed_rate"] = row.get("confirmed_rate")
+                items_out.append(entry)
+        mr_name = str((wb or {}).get("material_request") or tracker.get("material_request") or "")
+        is_ready = bool(items_out) and missing_count == 0
+        blocking_reason = (
+            str(tracker.get("blocking_reason") or "")
+            if missing_count == 0
+            else f"仍有 {missing_count} 项物料未录入采购单价或未指定供应商"
+        )
+        return {
+            "tracker": tracker_name,
+            "sales_order": str(tracker.get("sales_order") or ""),
+            "item_code": str(tracker.get("item_code") or ""),
+            "current_stage": str(tracker.get("current_stage") or ""),
+            "pricing_status": str(tracker.get("pricing_status") or "未开始"),
+            "blocking_reason": blocking_reason,
+            "material_request": mr_name,
+            "schedule_date": str(
+                (wb or {}).get("schedule_date") or tracker.get("required_date") or ""
+            ),
+            "readiness": {
+                "is_ready": is_ready,
+                "missing_count": missing_count,
+                "blocking_reason": blocking_reason,
+            },
+            "items": items_out,
+            "purchase_orders": list(tracker.get("linked_purchase_orders_list") or []),
+        }
+
+    def preview_net_shortage(
+        self,
+        tracker_name: str,
+        *,
+        auth_header: str | None = None,
+    ) -> dict[str, Any]:
+        if tracker_name not in self.trackers:
+            raise ERPAdapterError(404, f"未找到销售订单行追踪记录: {tracker_name}")
+        if tracker_name in self.shortage_previews:
+            return dict(self.shortage_previews[tracker_name])
+        tracker = self.trackers[tracker_name]
+        wb = self.workbenches.get(tracker_name)
+        lines: list[dict[str, Any]] = []
+        if wb:
+            for row in wb.get("items", []):
+                qty = float(row.get("qty") or 0.0)
+                lines.append(
+                    {
+                        "item_code": row.get("item_code", ""),
+                        "item_name": row.get("item_name", row.get("item_code", "")),
+                        "uom": row.get("uom", "Nos"),
+                        "gross_qty": float(row.get("gross_qty") or qty),
+                        "available_qty": float(row.get("available_qty") or 0.0),
+                        "on_time_ordered_qty": float(row.get("on_time_ordered_qty") or 0.0),
+                        "net_shortage": qty,
+                        "required_date": str(
+                            row.get("schedule_date")
+                            or wb.get("schedule_date")
+                            or tracker.get("delivery_date")
+                            or ""
+                        ),
+                    }
+                )
+        shortage_lines = [line for line in lines if float(line.get("net_shortage") or 0.0) > 0]
+        return {
+            "tracker": tracker_name,
+            "bom": str(tracker.get("active_bom") or ""),
+            "required_date": str(
+                (wb or {}).get("schedule_date") or tracker.get("delivery_date") or ""
+            ),
+            "is_materials_ready": tracker.get("current_stage") == "齐料完成",
+            "lines": lines,
+            "shortage_lines": shortage_lines,
+        }
 
     def get_pr_pricing_workbench(
         self,

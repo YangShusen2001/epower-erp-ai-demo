@@ -24,6 +24,7 @@ class LLMMessage(BaseModel):
     content: str = ""
     name: str | None = None
     tool_call_id: str | None = None
+    tool_calls: list[LLMToolCall] | None = None
 
 
 class LLMToolCall(BaseModel):
@@ -115,21 +116,27 @@ class OpenAICompatibleLLMProvider:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
+        serialized_messages: list[dict[str, Any]] = []
+        for msg in messages:
+            item: dict[str, Any] = {"role": msg.role, "content": msg.content}
+            if msg.name is not None:
+                item["name"] = msg.name
+            if msg.tool_call_id is not None:
+                item["tool_call_id"] = msg.tool_call_id
+            if msg.tool_calls:
+                item["tool_calls"] = [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.name, "arguments": tc.arguments_json},
+                    }
+                    for tc in msg.tool_calls
+                ]
+            serialized_messages.append(item)
+
         payload: dict[str, Any] = {
             "model": self.model_name,
-            "messages": [
-                {
-                    k: v
-                    for k, v in {
-                        "role": msg.role,
-                        "content": msg.content,
-                        "name": msg.name,
-                        "tool_call_id": msg.tool_call_id,
-                    }.items()
-                    if v is not None
-                }
-                for msg in messages
-            ],
+            "messages": serialized_messages,
             "temperature": opts.temperature,
             "max_tokens": opts.max_tokens,
         }

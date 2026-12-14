@@ -46,6 +46,8 @@ PURCHASING_MASTER_READ_DOCTYPES: tuple[str, ...] = (
     "Supplier",
     "Currency",
     "Price List",
+    "Address",
+    "Contact",
 )
 
 SALES_ORDER_PERMS: dict[str, int] = {

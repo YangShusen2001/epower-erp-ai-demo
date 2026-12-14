@@ -34,6 +34,7 @@ class AuditMetricEntry(BaseModel):
     fallback_used: bool
     confirmed_write: bool = False
     rag_hit_count: int = Field(default=0, ge=0)
+    tool_calls: list[str] = Field(default_factory=list)
     input_kind: str = ""
     status: str = "ok"
     error_code: str = ""

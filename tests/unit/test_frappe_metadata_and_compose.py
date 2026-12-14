@@ -49,7 +49,7 @@ def test_docker_compose_defines_erpnext_services_healthchecks_and_zh_locale() ->
     assert "zh" in str(services["create-site"]["environment"]["ERPNEXT_DEFAULT_LANG"])
     assert "epower-create-site.sh" in str(services["create-site"]["entrypoint"])
 
-    for script_rel in ("docker/erpnext/create-site.sh", "scripts/test.sh"):
+    for script_rel in ("docker/erpnext/create-site.sh", "scripts/test.sh", "scripts/seed-demo.sh"):
         raw = (REPO_ROOT / script_rel).read_bytes()
         assert b"\r\n" not in raw, f"{script_rel} must use LF line endings"
 
@@ -126,7 +126,10 @@ def test_frappe_doctype_report_and_workspace_metadata_are_valid() -> None:
     assert bom_log_meta["istable"] == 1
     assert report_meta["ref_doctype"] == "SO Line Tracker"
     assert report_meta["report_type"] == "Script Report"
-    assert workspace_meta["title"] == "离散制造协同"
+    assert workspace_meta["name"] == "Epower ERP"
+    assert workspace_meta["title"] == "Epower ERP"
+    zh_csv_text = (APP_ROOT / "translations" / "zh.csv").read_text(encoding="utf-8")
+    assert "Epower ERP,订单与采购工作台" in zh_csv_text
 
     # Ticket 04 reminder DocTypes
     reminder_doctypes: dict[str, tuple[str, dict[str, Any]]] = {

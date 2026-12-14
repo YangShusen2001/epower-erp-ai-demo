@@ -101,6 +101,20 @@ class ERPAdapter(Protocol):
         auth_header: str | None = None,
     ) -> dict[str, Any]: ...
 
+    def get_procurement_detail(
+        self,
+        tracker_name: str,
+        *,
+        auth_header: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def preview_net_shortage(
+        self,
+        tracker_name: str,
+        *,
+        auth_header: str | None = None,
+    ) -> dict[str, Any]: ...
+
     def get_pr_pricing_workbench(
         self,
         tracker_name: str,
@@ -324,6 +338,34 @@ class ERPNextAdapter:
         result = self._request(
             "GET",
             "/api/method/epower_erp.api.tracker.get_so_line_tracker_detail",
+            params={"tracker_name": tracker_name},
+            auth_header=auth_header,
+        )
+        return dict(result) if isinstance(result, dict) else {}
+
+    def get_procurement_detail(
+        self,
+        tracker_name: str,
+        *,
+        auth_header: str | None = None,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "GET",
+            "/api/method/epower_erp.api.procurement.get_procurement_detail",
+            params={"tracker_name": tracker_name},
+            auth_header=auth_header,
+        )
+        return dict(result) if isinstance(result, dict) else {}
+
+    def preview_net_shortage(
+        self,
+        tracker_name: str,
+        *,
+        auth_header: str | None = None,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "GET",
+            "/api/method/epower_erp.api.procurement.preview_net_shortage",
             params={"tracker_name": tracker_name},
             auth_header=auth_header,
         )

@@ -201,9 +201,122 @@ export interface AuditMetricEntry {
   fallback_used: boolean;
   confirmed_write: boolean;
   rag_hit_count: number;
+  tool_calls?: string[];
   input_kind: string;
   status: string;
   error_code: string;
+}
+
+export interface ReadOnlyToolInfo {
+  name: string;
+  description: string;
+  read_only: true;
+}
+
+export interface ERPFactRecord {
+  tracker_name: string;
+  sales_order: string;
+  customer: string;
+  item_code: string;
+  item_name: string;
+  qty: number;
+  uom: string;
+  delivery_date: string;
+  required_date: string;
+  days_to_delivery: number | null;
+  days_to_required_date: number | null;
+  current_stage: string;
+  current_owner_roles: string;
+  blocking_reason: string;
+  waiting_minutes: number;
+  spec_confirm_status: string;
+  sample_confirm_status: string;
+  material_release_status: string;
+  active_bom: string;
+  bom_review_status: string;
+  bom_reject_count: number;
+  release_return_count: number;
+  material_request: string;
+  pricing_status: string;
+  missing_price_count: number;
+  linked_purchase_orders: string[];
+  remind_count: number;
+  is_escalated: boolean;
+  fact_verified: boolean;
+  verified_at: string;
+}
+
+export interface RecommendedOrderItem {
+  tracker_name: string;
+  sales_order: string;
+  item_code: string;
+  item_name: string;
+  priority_rank: number;
+  current_stage: string;
+  root_cause: string;
+  recommended_action: string;
+  rag_source_ids: string[];
+}
+
+export interface DeferredOrderItem {
+  tracker_name: string;
+  sales_order: string;
+  item_code: string;
+  item_name: string;
+  current_stage: string;
+  defer_reason: string;
+}
+
+export interface TrackingAIAnalysis {
+  summary: string;
+  recommended_items: RecommendedOrderItem[];
+  deferred_items: DeferredOrderItem[];
+  rag_used: boolean;
+  rag_citations: KnowledgeChunkHit[];
+}
+
+export interface CopyableReminderDraft {
+  tracker_name: string;
+  sales_order: string;
+  target_role: string;
+  subject: string;
+  message: string;
+  auto_send_allowed: false;
+  disclaimer: string;
+}
+
+export interface ToolCallTrace {
+  tool_name: string;
+  arguments_summary: string;
+  ok: boolean;
+  latency_ms: number;
+  round_index: number;
+  error?: string | null;
+}
+
+export interface TrackingMeta {
+  provider: string;
+  model: string;
+  is_local: boolean;
+  latency_ms: number;
+  validation_passed: boolean;
+  fallback_used: boolean;
+  fallback_badge: string;
+  fallback_reason: string;
+  rounds_used: number;
+  tool_calls_count: number;
+  privacy_scrubbed: true;
+  privacy_notice: PrivacyNotice;
+}
+
+export interface TrackingAnalysisResponse {
+  question: string;
+  focus_tracker: string | null;
+  erp_facts: ERPFactRecord[];
+  ai_analysis: TrackingAIAnalysis;
+  reminder_drafts: CopyableReminderDraft[];
+  tool_traces: ToolCallTrace[];
+  meta: TrackingMeta;
 }
 
 export function extractErrorMessage(payload: unknown, status: number): string {

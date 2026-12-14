@@ -136,7 +136,7 @@ export function KnowledgePanel() {
 
       <div className="grid-2">
         <section className="card">
-          <h2 className="card-title">1. 导入非结构化工程知识库文档</h2>
+          <h2 className="card-title">1. 上传或粘贴工程参考资料（SOP / 历史 BOM / 常见驳回经验）</h2>
           <form onSubmit={handleIngest}>
             <div className="grid-2">
               <div className="field-group">
@@ -292,10 +292,10 @@ export function KnowledgePanel() {
       <section className="card">
         <div className="row-actions" style={{ justifyContent: "space-between", marginBottom: 8 }}>
           <h2 className="card-title" style={{ margin: 0 }}>
-            4. 脱敏 AI 调用审计指标（不记录原始报价、客户文本或提示词原文）
+            4. AI 使用记录（已脱敏，不保存原始报价与客户聊天内容）
           </h2>
           <button type="button" className="btn" onClick={() => void refreshAll()}>
-            刷新指标
+            刷新记录
           </button>
         </div>
         <div className="table-wrap">
@@ -306,7 +306,8 @@ export function KnowledgePanel() {
                 <th>入口</th>
                 <th>模型</th>
                 <th>耗时</th>
-                <th>Schema校验</th>
+                <th>调用工具</th>
+                <th>格式校验</th>
                 <th>回退标记</th>
                 <th>确认落库</th>
               </tr>
@@ -314,7 +315,7 @@ export function KnowledgePanel() {
             <tbody>
               {auditEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="muted">
+                  <td colSpan={8} className="muted">
                     暂无调用指标记录
                   </td>
                 </tr>
@@ -327,6 +328,7 @@ export function KnowledgePanel() {
                       {item.provider} / {item.model}
                     </td>
                     <td>{item.latency_ms} ms</td>
+                    <td>{item.tool_calls && item.tool_calls.length > 0 ? item.tool_calls.join(", ") : "-"}</td>
                     <td>
                       <span className={`badge ${item.validation_passed ? "badge-ok" : "badge-danger"}`}>
                         {item.validation_passed ? "通过" : "未通过"}
