@@ -1,0 +1,39 @@
+{
+ "doctype": "DocType",
+ "name": "AI Confirmation Receipt",
+ "module": "Epower ERP",
+ "autoname": "field:draft_id",
+ "engine": "InnoDB",
+ "modified": "2026-12-14 09:00:00.000000",
+ "field_order": [
+  "draft_id",
+  "request_hash",
+  "result_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "draft_id",
+   "fieldtype": "Data",
+   "label": "草案编号",
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "request_hash",
+   "fieldtype": "Data",
+   "label": "确认请求摘要",
+   "reqd": 1
+  },
+  {
+   "fieldname": "result_json",
+   "fieldtype": "Long Text",
+   "label": "写入结果"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1
+  }
+ ]
+}

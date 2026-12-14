@@ -2604,6 +2604,56 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
             [t.name for t in timers],
         )
 
+    def test_confirmed_bom_to_pricing_replays_once(self) -> None:
+        from uuid import uuid4
+
+        from epower_erp.api.ai_confirmation import confirm_draft
+
+        frappe.set_user("Administrator")
+        code = self._ensure_item("TEST-QUOTE-" + frappe.generate_hash(length=6), "报价回放")
+        so = self._create_and_submit_two_line_so()
+        tracker = list_so_line_trackers(sales_order=so.name)[0]["name"]
+        target = {"tracker_name": tracker, "finished_item_code": self.fg_item_1}
+        bom_input = {**target, "items": [{"item_code": code, "qty": 2}]}
+        frappe.set_user(TEST_USERS["结构工程师"])
+        key = str(uuid4())
+        bom = confirm_draft(key, "bom", bom_input)
+        self.assertEqual(confirm_draft(key, "bom", bom_input), bom)
+        submit_bom_for_review(bom["bom_name"], revision_note="初版送审")
+        frappe.set_user(TEST_USERS["研发工程"])
+        submit_spec_confirmation(tracker, remark="符方通过")
+        frappe.set_user(TEST_USERS["研发项目"])
+        submit_sample_confirmation(tracker, remark="样板通过")
+        frappe.set_user(TEST_USERS["工程文员"])
+        approve_material_release(tracker, note="放行")
+        frappe.set_user(TEST_USERS["研发主管"])
+        approve_bom(bom["bom_name"])
+        frappe.set_user(TEST_USERS["计划员"])
+        mr = generate_pr_for_tracker(tracker)["material_request"]
+        frappe.set_user(TEST_USERS["开发采购"])
+        line = get_pr_pricing_workbench(tracker)["items"][0]
+        pricing = {
+            **target,
+            "material_request": mr,
+            "items": [
+                {
+                    "item_code": code,
+                    "material_request_item": line["material_request_item"],
+                    "supplier": self.supplier,
+                    "currency": self.currency,
+                    "unit_price": 10,
+                }
+            ],
+        }
+        with self.assertRaises(frappe.ValidationError):
+            confirm_draft(str(uuid4()), "pricing", {**pricing, "material_request": "WRONG"})
+        key = str(uuid4())
+        result = confirm_draft(key, "pricing", pricing)
+        self.assertTrue(result["is_ready"])
+        history = get_so_line_tracker_detail(tracker)["history"]
+        self.assertEqual(confirm_draft(key, "pricing", pricing), result)
+        self.assertEqual(get_so_line_tracker_detail(tracker)["history"], history)
+
 
 class TestReminderConcurrency(FrappeTestCase):
     def test_competing_scans_skip_locked_timers(self) -> None:
@@ -2656,3 +2706,32 @@ class TestReminderConcurrency(FrappeTestCase):
             finally:
                 frappe.db.rollback()
                 pool.submit(fixture, False).result()
+
+
+class TestAIWriteReceipt(FrappeTestCase):
+    def test_atomic_sales_order_replay_after_lost_response(self) -> None:
+        from uuid import uuid4
+
+        from epower_erp.api.ai_confirmation import confirm_draft
+
+        data = TestSOLineTrackerIntegration
+        data._ensure_master_data()
+        key = str(uuid4())
+        payload = {
+            "customer": data.customer,
+            "company": data.company,
+            "delivery_date": add_days(nowdate(), 10),
+            "submit": True,
+            "items": [
+                {"item_code": data.fg_item_1, "qty": 2, "rate": 100, "warehouse": data.warehouse}
+            ],
+        }
+        before = frappe.db.count("Sales Order")
+        first = confirm_draft(key, "so", payload)
+        second = confirm_draft(key, "so", payload)
+        self.assertEqual(first, second)
+        self.assertEqual(first["docstatus"], 1)
+        self.assertEqual(len(first["trackers"]), 1)
+        self.assertEqual(frappe.db.count("Sales Order"), before + 1)
+        with self.assertRaises(frappe.ValidationError):
+            confirm_draft(key, "so", {**payload, "submit": False})

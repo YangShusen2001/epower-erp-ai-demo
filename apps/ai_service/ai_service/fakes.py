@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+from threading import Lock
 from typing import Any
 
 from ai_service.interfaces.erp import (
@@ -137,7 +138,7 @@ class InMemoryERPAdapter:
                         "active_bom": "BOM-FG-HINGE-02-001",
                         "bom_review_status": "已通过",
                         "material_request": "MAT-MR-2026-0002",
-                    "currency": "CNY",
+                        "currency": "CNY",
                         "pricing_status": "待录价",
                     },
                 ]
@@ -195,6 +196,8 @@ class InMemoryERPAdapter:
                 }
             }
         )
+        self.receipts: dict[str, dict[str, Any]] = {}
+        self.write_lock = Lock()
         self.created_sales_orders: list[dict[str, Any]] = []
         self.created_boms: list[dict[str, Any]] = []
         self.recorded_prices: list[dict[str, Any]] = []
@@ -275,6 +278,30 @@ class InMemoryERPAdapter:
             items=list(self.items),
             suppliers=list(self.suppliers),
         )
+
+    def confirm_draft(
+        self, draft_id: str, kind: str, payload: dict[str, Any], *, auth_header: str | None = None
+    ) -> dict[str, Any]:
+        with self.write_lock:
+            if draft_id not in self.receipts:
+                if kind == "so":
+                    data = self.create_sales_order(
+                        SOConfirmInput.model_validate(payload), auth_header=auth_header
+                    ).model_dump()
+                elif kind == "bom":
+                    data = self.create_bom_draft(
+                        payload["tracker_name"],
+                        [BOMDraftItemInput.model_validate(i) for i in payload["items"]],
+                        auth_header=auth_header,
+                    ).model_dump()
+                else:
+                    data = self.record_pr_item_pricing(
+                        payload["tracker_name"],
+                        [PricingConfirmItemInput.model_validate(i) for i in payload["items"]],
+                        auth_header=auth_header,
+                    ).model_dump()
+                self.receipts[draft_id] = data
+            return self.receipts[draft_id]
 
     def create_sales_order(
         self,

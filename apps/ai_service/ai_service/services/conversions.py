@@ -9,12 +9,9 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from ai_service.interfaces.erp import (
-    BOMDraftItemInput,
     ERPAdapter,
+    ERPAdapterError,
     MasterDataSnapshot,
-    PricingConfirmItemInput,
-    SOConfirmInput,
-    SOConfirmLineInput,
 )
 from ai_service.interfaces.knowledge import KnowledgeChunkHit, KnowledgeRetriever
 from ai_service.interfaces.llm import (
@@ -46,6 +43,7 @@ from ai_service.schemas.conversions import (
     SODraftLine,
 )
 from ai_service.services.audit import AuditLogger
+from ai_service.services.drafts import DraftStore
 from ai_service.services.file_parser import ParsedSourceInput
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -320,22 +318,63 @@ def _fallback_parse_bom(
     )
 
 
+_CURRENCY_ALIASES = {
+    "加元": "CAD",
+    "加币": "CAD",
+    "加拿大元": "CAD",
+    "C$": "CAD",
+    "CA$": "CAD",
+    "澳元": "AUD",
+    "澳币": "AUD",
+    "澳大利亚元": "AUD",
+    "A$": "AUD",
+    "AU$": "AUD",
+    "人民币": "CNY",
+    "RMB": "CNY",
+    "￥": "CNY",
+    "美元": "USD",
+    "美金": "USD",
+    "US$": "USD",
+    "日元": "JPY",
+    "港元": "HKD",
+    "港币": "HKD",
+    "欧元": "EUR",
+    "英镑": "GBP",
+    "新加坡元": "SGD",
+    "新西兰元": "NZD",
+    "新台币": "TWD",
+    "€": "EUR",
+    "£": "GBP",
+    "$": "",
+    "¥": "",
+}
+_CURRENCY_TOKEN = re.compile(
+    "|".join(re.escape(k) for k in sorted(_CURRENCY_ALIASES, key=len, reverse=True))
+    + r"|(?<![A-Z_-])(?:CNY|USD|EUR|JPY|CAD|AUD|HKD|GBP|SGD|NZD|TWD|CHF)(?![A-Z_-])"
+    + r"|(?<![\u4e00-\u9fff])元"
+)
+
+
 def _quote_currency(text: str) -> str:
-    matches = re.findall(
-        r"USD|EUR|GBP|HKD|JPY|CNY|RMB|美元|欧元|港元|日元|人民币|元|￥", text.upper()
-    )
-    aliases = {
-        "RMB": "CNY",
-        "人民币": "CNY",
-        "元": "CNY",
-        "￥": "CNY",
-        "美元": "USD",
-        "欧元": "EUR",
-        "港元": "HKD",
-        "日元": "JPY",
+    codes = {
+        _CURRENCY_ALIASES.get(token, "CNY" if token == "元" else token)
+        for token in _CURRENCY_TOKEN.findall(text.upper())
     }
-    codes = {aliases.get(m, m) for m in matches}
     return codes.pop() if len(codes) == 1 else ""
+
+
+def _quote_parts(text: str) -> list[str]:
+    return re.split(r"[；;\n]|[，,](?=\s*(?:[A-Z]{3}\s+)?[A-Z0-9]+[-_])", text)
+
+
+def _source_currency(text: str, code: str) -> str:
+    pattern = re.compile(r"(?<![A-Z0-9_-])" + re.escape(code) + r"(?![A-Z0-9_-])", re.I)
+    matches = {
+        _quote_currency(pattern.sub(" ", part))
+        for part in _quote_parts(text)
+        if pattern.search(part)
+    }
+    return matches.pop() if len(matches) == 1 else ""
 
 
 def _fallback_parse_pricing(
@@ -368,21 +407,19 @@ def _fallback_parse_pricing(
         sup_m = re.search(r"(?:供应商|Supplier)[：:\s]+([^\n\r，,]+)", parsed.raw_text)
         if sup_m:
             default_supplier = sup_m.group(1).strip()
-        for raw_line in parsed.raw_text.splitlines():
-            code_m = _ITEM_CODE_RE.search(raw_line)
-            if not code_m:
-                continue
-            code = code_m.group(1)
-            tail = raw_line[code_m.end() :]
-            price_m = re.search(
-                r"(?:单价|报价|RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥)\s*[:：]?\s*(\d+(?:\.\d+)?)",
-                tail,
-                re.I,
+        for raw_line in _quote_parts(parsed.raw_text):
+            code = next(
+                (c for c in sorted(pr_items_by_code, key=len, reverse=True) if c in raw_line), ""
             )
-            if not price_m:
-                price_m = re.search(
-                    r"(\d+(?:\.\d+)?)\s*(?:元|CNY|RMB|USD|EUR|GBP|HKD|JPY)", tail, re.I
-                )
+            if not code:
+                candidate = _ITEM_CODE_RE.search(_CURRENCY_TOKEN.sub(" ", raw_line))
+                if not candidate:
+                    continue
+                code = candidate.group(1)
+            tail = raw_line.split(code, 1)[1]
+            price_m = re.search(
+                r"(?:单价|报价)?\s*[:：]?\s*(\d+(?:\.\d+)?)", _CURRENCY_TOKEN.sub(" ", tail)
+            )
             if not price_m:
                 continue
             price = float(price_m.group(1))
@@ -456,11 +493,13 @@ class ConversionService:
         erp_adapter: ERPAdapter,
         knowledge_retriever: KnowledgeRetriever,
         audit_logger: AuditLogger,
+        drafts: DraftStore,
     ) -> None:
         self.llm_router = llm_router
         self.erp_adapter = erp_adapter
         self.knowledge_retriever = knowledge_retriever
         self.audit_logger = audit_logger
+        self.drafts = drafts
 
     def draft_sales_order(
         self,
@@ -576,6 +615,7 @@ class ConversionService:
             input_kind=parsed.kind,
             status="ok" if validation_passed else "fallback",
         )
+        self.drafts.issue(draft.draft_id, "so", auth_header)
         return SOConvertResponse(
             draft=draft,
             meta=ConversionMeta(
@@ -597,25 +637,12 @@ class ConversionService:
         auth_header: str | None = None,
     ) -> SOConfirmResponse:
         start = time.perf_counter()
-        result = self.erp_adapter.create_sales_order(
-            SOConfirmInput(
-                customer=req.customer,
-                delivery_date=req.delivery_date,
-                company=req.company,
-                items=[
-                    SOConfirmLineInput(
-                        item_code=line.item_code,
-                        qty=line.qty,
-                        delivery_date=line.delivery_date,
-                        rate=line.rate,
-                        uom=line.uom,
-                    )
-                    for line in req.items
-                ],
-                submit=req.submit,
-            ),
-            auth_header=auth_header,
-        )
+        body = req.model_dump(exclude={"draft_id"}, exclude_none=True)
+
+        def write(target: dict[str, Any]) -> dict[str, Any]:
+            return self.erp_adapter.confirm_draft(req.draft_id, "so", body, auth_header=auth_header)
+
+        result = self.drafts.confirm(req.draft_id, "so", auth_header, body, write)
         self.audit_logger.record(
             endpoint="/api/v1/conversions/so/confirm",
             provider="erp_write",
@@ -626,13 +653,7 @@ class ConversionService:
             confirmed_write=True,
             input_kind="confirm",
         )
-        return SOConfirmResponse(
-            sales_order=result.sales_order,
-            docstatus=result.docstatus,
-            customer=result.customer,
-            delivery_date=result.delivery_date,
-            trackers=result.trackers,
-        )
+        return SOConfirmResponse.model_validate(result)
 
     def draft_bom(
         self,
@@ -649,6 +670,8 @@ class ConversionService:
             )
 
         finished_code = req.finished_item_code.strip() or str(tracker_detail.get("item_code") or "")
+        if req.tracker_name and finished_code != tracker_detail.get("item_code"):
+            raise ERPAdapterError(409, "追踪行与成品不一致，请重新选择")
         finished_name = str(tracker_detail.get("item_name") or "")
         rag_query = " ".join(
             part for part in (finished_code, finished_name, req.process_description) if part
@@ -734,7 +757,7 @@ class ConversionService:
 
             draft = BOMDraft(
                 tracker_name=req.tracker_name or "",
-                finished_item_code=validated.finished_item_code.strip() or finished_code,
+                finished_item_code=finished_code or validated.finished_item_code.strip(),
                 items=lines,
                 engineering_notes=validated.engineering_notes.strip(),
                 missing_fields=list(validated.missing_fields),
@@ -771,6 +794,13 @@ class ConversionService:
             input_kind="bom_rag",
             status="ok" if validation_passed else "fallback",
         )
+        self.drafts.issue(
+            draft.draft_id,
+            "bom",
+            auth_header,
+            tracker_name=draft.tracker_name,
+            finished_item_code=draft.finished_item_code,
+        )
         return BOMConvertResponse(
             draft=draft,
             rag_citations=citations,
@@ -792,14 +822,17 @@ class ConversionService:
         auth_header: str | None = None,
     ) -> BOMConfirmResponse:
         start = time.perf_counter()
-        result = self.erp_adapter.create_bom_draft(
-            req.tracker_name,
-            [
-                BOMDraftItemInput(item_code=line.item_code, qty=line.qty, uom=line.uom)
-                for line in req.items
-            ],
-            auth_header=auth_header,
-        )
+        body = req.model_dump(exclude={"draft_id"}, exclude_none=True)
+
+        def write(target: dict[str, Any]) -> dict[str, Any]:
+            current = self.erp_adapter.get_tracker_detail(req.tracker_name, auth_header=auth_header)
+            if current.get("item_code") != req.finished_item_code:
+                raise ERPAdapterError(409, "成品已改变，请重新生成 BOM 草案")
+            return self.erp_adapter.confirm_draft(
+                req.draft_id, "bom", body, auth_header=auth_header
+            )
+
+        result = self.drafts.confirm(req.draft_id, "bom", auth_header, body, write)
         self.audit_logger.record(
             endpoint="/api/v1/conversions/bom/confirm",
             provider="erp_write",
@@ -810,12 +843,7 @@ class ConversionService:
             confirmed_write=True,
             input_kind="confirm",
         )
-        return BOMConfirmResponse(
-            bom_name=result.bom_name,
-            tracker=result.tracker,
-            revision_no=result.revision_no,
-            review_status=result.review_status,
-        )
+        return BOMConfirmResponse.model_validate(result)
 
     def draft_pricing(
         self,
@@ -917,7 +945,7 @@ class ConversionService:
             code = _pick_row_value(source_row, ("item_code", "物料编码", "料号", "sku"))
             currency = _pick_row_value(source_row, ("currency", "币种")).strip().upper()
             if code:
-                source_codes.setdefault(code, set()).add(currency)
+                source_codes.setdefault(code, set()).add(_quote_currency(currency))
         target_currency = str(workbench.get("currency") or "").strip().upper()
         enriched_lines: list[PricingDraftLine] = []
         matched_pr_codes: set[str] = set()
@@ -925,14 +953,10 @@ class ConversionService:
             if line.item_code in source_codes:
                 currencies = source_codes[line.item_code]
                 line.currency = next(iter(currencies)) if len(currencies) == 1 else ""
-            elif not parsed.table_rows:
-                explicit = {
-                    _quote_currency(part.split(line.item_code, 1)[1])
-                    for part in re.split(r"[；;\n]", parsed.raw_text)
-                    if line.item_code in part
-                } - {""}
-                if explicit:
-                    line.currency = next(iter(explicit)) if len(explicit) == 1 else ""
+            else:
+                line.currency = (
+                    "" if parsed.table_rows else _source_currency(parsed.raw_text, line.item_code)
+                )
             pr_row = pr_items_by_code.get(line.item_code)
             matched_pr = pr_row is not None
             if matched_pr:
@@ -1008,6 +1032,16 @@ class ConversionService:
             input_kind=parsed.kind,
             status="ok" if validation_passed else "fallback",
         )
+        self.drafts.issue(
+            draft.draft_id,
+            "pricing",
+            auth_header,
+            tracker_name=tracker_name,
+            material_request=mr_name,
+            finished=workbench.get("item_code"),
+            currencies={line.item_code: line.currency for line in enriched_lines},
+            request_items={line.item_code: line.material_request_item for line in enriched_lines},
+        )
         return PricingConvertResponse(
             draft=draft,
             meta=ConversionMeta(
@@ -1029,25 +1063,41 @@ class ConversionService:
         auth_header: str | None = None,
     ) -> PricingConfirmResponse:
         start = time.perf_counter()
-        workbench = self.erp_adapter.get_pr_pricing_workbench(
-            req.tracker_name, auth_header=auth_header
-        )
-        if any(line.currency != workbench.get("currency") for line in req.items):
-            raise SchemaValidationError("报价币种必须与 ERP 采购币种一致，请重新核价")
-        result = self.erp_adapter.record_pr_item_pricing(
-            req.tracker_name,
-            [
-                PricingConfirmItemInput(
-                    material_request_item=line.material_request_item,
-                    item_code=line.item_code,
-                    supplier=line.supplier,
-                    currency=line.currency,
-                    unit_price=line.unit_price,
-                )
-                for line in req.items
-            ],
-            auth_header=auth_header,
-        )
+        body = req.model_dump(exclude={"draft_id"}, exclude_none=True)
+
+        def write(target: dict[str, Any]) -> dict[str, Any]:
+            wb = self.erp_adapter.get_pr_pricing_workbench(
+                req.tracker_name, auth_header=auth_header
+            )
+            if (
+                not target["material_request"]
+                or wb.get("material_request") != target["material_request"]
+                or wb.get("item_code") != target["finished"]
+            ):
+                raise ERPAdapterError(409, "请购单或成品已改变，请重新生成报价草案")
+            current_items = {r["item_code"]: r["material_request_item"] for r in wb["items"]}
+            for line in req.items:
+                expected = target["request_items"].get(line.item_code)
+                if (
+                    not expected
+                    or current_items.get(line.item_code) != expected
+                    or (line.material_request_item and line.material_request_item != expected)
+                ):
+                    raise ERPAdapterError(409, "请购物料行已改变，请重新生成报价草案")
+                if (
+                    line.currency != wb.get("currency")
+                    or target["currencies"].get(line.item_code) != line.currency
+                ):
+                    raise SchemaValidationError(
+                        "报价原币种必须明确且与 ERP 采购币种一致，请重新核价"
+                    )
+            body["material_request"] = target["material_request"]
+            body["finished_item_code"] = target["finished"]
+            return self.erp_adapter.confirm_draft(
+                req.draft_id, "pricing", body, auth_header=auth_header
+            )
+
+        result = self.drafts.confirm(req.draft_id, "pricing", auth_header, body, write)
         self.audit_logger.record(
             endpoint="/api/v1/conversions/pricing/confirm",
             provider="erp_write",
@@ -1058,12 +1108,4 @@ class ConversionService:
             confirmed_write=True,
             input_kind="confirm",
         )
-        return PricingConfirmResponse(
-            tracker=result.tracker,
-            material_request=result.material_request,
-            current_stage=result.current_stage,
-            pricing_status=result.pricing_status,
-            is_ready=result.is_ready,
-            missing_count=result.missing_count,
-            blocking_reason=result.blocking_reason,
-        )
+        return PricingConfirmResponse.model_validate(result)

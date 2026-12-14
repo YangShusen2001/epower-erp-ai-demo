@@ -33,7 +33,7 @@ def _build_test_client(
     audit_path = tmp_path / "audit" / "metrics.jsonl"
     audit = AuditLogger(log_path=audit_path)
     app = create_app(
-        settings=AISettings(),
+        settings=AISettings(rag_persist_dir=str(tmp_path / "rag")),
         llm_router=LLMProviderRouter(primary=primary, ollama=ollama),
         erp_adapter=adapter,
         knowledge_retriever=rag,
@@ -127,6 +127,7 @@ def test_so_conversion_draft_schema_gate_fallback_and_confirm(tmp_path: Path) ->
     confirm_resp = client.post(
         "/api/v1/conversions/so/confirm",
         json={
+            "draft_id": body["draft"]["draft_id"],
             "customer": "华东精密客户",
             "delivery_date": "2026-12-30",
             "submit": True,
@@ -221,6 +222,8 @@ def test_bom_conversion_with_rag_citations_and_erp_gate(tmp_path: Path) -> None:
         "/api/v1/conversions/bom/confirm",
         headers={"Authorization": "token sales-only"},
         json={
+            "draft_id": bom_body["draft"]["draft_id"],
+            "finished_item_code": "FG-LOCK-01",
             "tracker_name": "TRK-0001",
             "items": [{"item_code": "RM-STEEL-304", "qty": 1.2}],
         },
@@ -231,6 +234,8 @@ def test_bom_conversion_with_rag_citations_and_erp_gate(tmp_path: Path) -> None:
     ok_confirm = client.post(
         "/api/v1/conversions/bom/confirm",
         json={
+            "draft_id": bom_body["draft"]["draft_id"],
+            "finished_item_code": "FG-LOCK-01",
             "tracker_name": "TRK-0001",
             "items": [
                 {"item_code": "RM-STEEL-304", "qty": 1.2},
@@ -300,6 +305,7 @@ def test_pricing_conversion_deviation_and_sanitized_audit(tmp_path: Path) -> Non
     confirm_resp = client.post(
         "/api/v1/conversions/pricing/confirm",
         json={
+            "draft_id": body["draft"]["draft_id"],
             "tracker_name": "TRK-0002",
             "items": [
                 {
@@ -410,6 +416,12 @@ def test_real_erpnext_adapter_http_contract_and_error_decoding() -> None:
                 "auth": request.headers.get("Authorization"),
             }
         )
+        if request.url.path.endswith(".ai_confirmation.confirm_draft"):
+            data = json.loads(request.content)
+            assert data["kind"] == "so"
+            assert data["draft_id"] == "00000000-0000-4000-8000-000000000001"
+            assert json.loads(data["payload"])["items"][0]["warehouse"] == "Stores - EM"
+            return httpx.Response(200, json={"message": {"sales_order": "SO-1"}})
         if request.url.path.endswith(".record_pr_item_pricing"):
             data = json.loads(request.content)
             assert json.loads(data["items"])[0]["currency"] == "EUR"
@@ -448,6 +460,11 @@ def test_real_erpnext_adapter_http_contract_and_error_decoding() -> None:
 
     from ai_service.interfaces.erp import PricingConfirmItemInput
 
+    assert adapter.confirm_draft(
+        "00000000-0000-4000-8000-000000000001",
+        "so",
+        {"customer": "Customer", "items": [{"item_code": "FG-LOCK-01", "qty": 1}]},
+    ) == {"sales_order": "SO-1"}
     adapter.record_pr_item_pricing(
         "TRK-0099",
         [PricingConfirmItemInput(item_code="RM", supplier="S", unit_price=10, currency="EUR")],
@@ -477,7 +494,16 @@ def test_real_erpnext_adapter_http_contract_and_error_decoding() -> None:
 
 
 def test_pricing_currency_required_and_mismatch_blocked(tmp_path: Path) -> None:
-    client, _, _, erp, _ = _build_test_client(tmp_path)
+    client, primary, _, erp, _ = _build_test_client(tmp_path)
+    primary.push("invalid")
+    draft = client.post(
+        "/api/v1/conversions/pricing/draft",
+        data={
+            "tracker_name": "TRK-0002",
+            "raw_text": "RM-STEEL-304 单价10元",
+            "allow_fallback": "true",
+        },
+    ).json()["draft"]
     line = {
         "material_request_item": "MRI-001",
         "item_code": "RM-STEEL-304",
@@ -489,6 +515,7 @@ def test_pricing_currency_required_and_mismatch_blocked(tmp_path: Path) -> None:
             "/api/v1/conversions/pricing/confirm",
             json={
                 "tracker_name": "TRK-0002",
+                "draft_id": draft["draft_id"],
                 "items": [{**line, **extra}],
             },
         )
@@ -543,3 +570,201 @@ def test_model_cannot_relabel_csv_currency(tmp_path: Path) -> None:
         },
     )
     assert resp.json()["draft"]["items"][0]["currency"] == "USD"
+
+
+def test_so_concurrent_confirmation_survives_retries(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, primary, _, erp, _ = _build_test_client(tmp_path)
+    payload = {
+        "customer": "华东精密客户",
+        "delivery_date": "2026-12-30",
+        "items": [{"item_code": "FG-LOCK-01", "qty": 2}],
+    }
+
+    def draft() -> str:
+        primary.push(json.dumps(payload))
+        return str(
+            client.post(
+                "/api/v1/conversions/so/draft", data={"raw_text": "华东精密客户 FG-LOCK-01 2件"}
+            ).json()["draft"]["draft_id"]
+        )
+
+    key = draft()
+    assert key and key != draft()
+    body = dict(payload, draft_id=key)
+    path = "/api/v1/conversions/so/confirm"
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: client.post(path, json=body), range(2)))
+    assert results[0].status_code == results[1].status_code == 200
+    assert results[0].json() == results[1].json()
+    assert client.post(path, json={**body, "submit": False}).status_code == 409
+    assert len(erp.created_sales_orders) == 1
+    restarted, _, _, _, _ = _build_test_client(tmp_path, erp=erp)
+    assert restarted.post(path, json=body).json() == results[0].json()
+    assert len(erp.created_sales_orders) == 1
+
+
+def test_bom_confirmation_bound_to_tracker_and_finished_item(tmp_path: Path) -> None:
+    client, primary, _, erp, _ = _build_test_client(tmp_path)
+    items = [{"item_code": "RM-STEEL-304", "qty": 1}]
+    primary.push(json.dumps({"finished_item_code": "WRONG", "items": items}))
+    draft = client.post(
+        "/api/v1/conversions/bom/draft",
+        json={
+            "tracker_name": "TRK-0001",
+            "process_description": "钢板冲压",
+        },
+    ).json()["draft"]
+    assert draft["finished_item_code"] == "FG-LOCK-01"
+    body = {
+        "draft_id": draft["draft_id"],
+        "tracker_name": "TRK-0001",
+        "finished_item_code": "FG-LOCK-01",
+        "items": items,
+    }
+    path = "/api/v1/conversions/bom/confirm"
+    for change in ({"tracker_name": "TRK-0002"}, {"finished_item_code": "OTHER"}):
+        assert client.post(path, json={**body, **change}).status_code == 409
+    erp.trackers["TRK-0001"]["item_code"] = "NEW"
+    assert client.post(path, json=body).status_code == 409
+    assert not erp.created_boms
+
+
+def test_quote_currency_evidence_and_target_change(tmp_path: Path) -> None:
+    client, primary, _, erp, _ = _build_test_client(tmp_path)
+    line = {
+        "item_code": "RM-STEEL-304",
+        "supplier": "华南金属供应商",
+        "unit_price": 10,
+        "currency": "CNY",
+    }
+    for text, expected in [
+        ("USD RM-STEEL-304 单价10", "USD"),
+        ("RM-STEEL-304 10加元", "CAD"),
+        ("澳元 RM-STEEL-304 单价10", "AUD"),
+        ("RM-STEEL-304 10 AUD", "AUD"),
+        ("RM-STEEL-304 单价10", ""),
+        ("RM-STEEL-304 USD 10 CAD", ""),
+        ("RM-STEEL-304 10美元；RM-SCREW-M4 1元", "USD"),
+        ("RM-STEEL-304 10元", "CNY"),
+    ]:
+        primary.push(json.dumps({"items": [line]}))
+        draft = client.post(
+            "/api/v1/conversions/pricing/draft", data={"tracker_name": "TRK-0002", "raw_text": text}
+        ).json()["draft"]
+        assert draft["items"][0]["currency"] == expected, text
+    path = "/api/v1/conversions/pricing/confirm"
+    body = {"draft_id": draft["draft_id"], "tracker_name": "TRK-0002", "items": [line]}
+    assert client.post(path, json={**body, "tracker_name": "TRK-0001"}).status_code == 409
+    erp.workbenches["TRK-0002"]["material_request"] = "NEW"
+    assert client.post(path, json=body).status_code == 409
+    assert not erp.recorded_prices
+
+
+def test_lost_erp_response_recovers_one_order(tmp_path: Path) -> None:
+    from ai_service.interfaces.erp import ERPAdapterError
+
+    class LostResponse(InMemoryERPAdapter):
+        lost = True
+
+        def confirm_draft(
+            self,
+            draft_id: str,
+            kind: str,
+            payload: dict[str, Any],
+            *,
+            auth_header: str | None = None,
+        ) -> dict[str, Any]:
+            saved = super().confirm_draft(draft_id, kind, payload, auth_header=auth_header)
+            if self.lost:
+                self.lost = False
+                raise ERPAdapterError(504, "response lost after commit")
+            return saved
+
+    client, primary, _, erp, _ = _build_test_client(tmp_path, erp=LostResponse())
+    body = {
+        "customer": "华东精密客户",
+        "delivery_date": "2026-12-30",
+        "items": [{"item_code": "FG-LOCK-01", "qty": 3}],
+    }
+    primary.push(json.dumps(body))
+    draft = client.post(
+        "/api/v1/conversions/so/draft", data={"raw_text": "华东精密客户 FG-LOCK-01 3件"}
+    ).json()["draft"]
+    request = dict(body, draft_id=draft["draft_id"])
+    path = "/api/v1/conversions/so/confirm"
+    assert client.post(path, json=request).status_code == 504
+    assert (
+        client.post(path, json=request).json()["sales_order"]
+        == erp.created_sales_orders[0]["sales_order"]
+    )
+    assert len(erp.created_sales_orders) == 1
+
+
+def test_quote_fallback_prefix_and_ambiguous_currency(tmp_path: Path) -> None:
+    client, primary, _, erp, _ = _build_test_client(tmp_path)
+    for text, expected in [
+        ("CAD RM-STEEL-304 10", "CAD"),
+        ("RM-STEEL-304 10澳元", "AUD"),
+        ("$ RM-STEEL-304 单价10", ""),
+        ("USD RM-STEEL-304 10加元", ""),
+    ]:
+        primary.push("invalid")
+        draft = client.post(
+            "/api/v1/conversions/pricing/draft",
+            data={
+                "tracker_name": "TRK-0002",
+                "raw_text": text,
+                "allow_fallback": "true",
+            },
+        ).json()["draft"]
+        assert draft["items"][0]["currency"] == expected
+        response = client.post(
+            "/api/v1/conversions/pricing/confirm",
+            json={
+                "draft_id": draft["draft_id"],
+                "tracker_name": "TRK-0002",
+                "items": [
+                    {
+                        "item_code": "RM-STEEL-304",
+                        "supplier": "华南金属供应商",
+                        "unit_price": 10,
+                        "currency": "CNY",
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 422
+    assert not erp.recorded_prices
+
+
+def test_price_confirmation_cannot_switch_request_item(tmp_path: Path) -> None:
+    client, primary, _, erp, _ = _build_test_client(tmp_path)
+    primary.push("invalid")
+    draft = client.post(
+        "/api/v1/conversions/pricing/draft",
+        data={
+            "tracker_name": "TRK-0002",
+            "raw_text": "RM-STEEL-304 单价10元",
+            "allow_fallback": "true",
+        },
+    ).json()["draft"]
+    result = client.post(
+        "/api/v1/conversions/pricing/confirm",
+        json={
+            "draft_id": draft["draft_id"],
+            "tracker_name": "TRK-0002",
+            "items": [
+                {
+                    "item_code": "RM-STEEL-304",
+                    "supplier": "华南金属供应商",
+                    "unit_price": 10,
+                    "currency": "CNY",
+                    "material_request_item": "MRI-002",
+                }
+            ],
+        },
+    )
+    assert result.status_code == 409
+    assert not erp.recorded_prices

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   extractErrorMessage,
   type DeviationLevel,
@@ -40,8 +40,22 @@ export function PricingConversionPanel({
   const [items, setItems] = useState<PricingDraftLine[]>([]);
   const [confirmedResult, setConfirmedResult] = useState<PricingConfirmResponse | null>(null);
 
+  const generation = useRef(0);
+
+  function clearDraft() {
+    generation.current++;
+    setConvertResult(null);
+    setItems([]);
+    setConfirmedResult(null);
+    setError("");
+    setLoadingDraft(false);
+    setConfirming(false);
+  }
+
   async function handleGenerateDraft(e: React.FormEvent) {
     e.preventDefault();
+    clearDraft();
+    const version = generation.current;
     setError("");
     setConfirmedResult(null);
     setLoadingDraft(true);
@@ -59,6 +73,7 @@ export function PricingConversionPanel({
         body: form,
       });
       const payload = await resp.json();
+      if (version !== generation.current) return;
       if (!resp.ok) {
         setError(extractErrorMessage(payload, resp.status));
         return;
@@ -67,9 +82,10 @@ export function PricingConversionPanel({
       setConvertResult(data);
       setItems(data.draft.items);
     } catch (err) {
+      if (version !== generation.current) return;
       setError(err instanceof Error ? err.message : "生成采购单价录入草案失败");
     } finally {
-      setLoadingDraft(false);
+      if (version === generation.current) setLoadingDraft(false);
     }
   }
 
@@ -82,6 +98,8 @@ export function PricingConversionPanel({
   }
 
   async function handleConfirmWrite() {
+    if (!convertResult || confirmedResult || confirming) return;
+    const version = generation.current;
     setError("");
     setConfirming(true);
     try {
@@ -89,7 +107,8 @@ export function PricingConversionPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          tracker_name: trackerName,
+          draft_id: convertResult.draft.draft_id,
+          tracker_name: convertResult.draft.tracker_name,
           items: items.map((row) => ({
             material_request_item: row.material_request_item || null,
             item_code: row.item_code,
@@ -100,6 +119,7 @@ export function PricingConversionPanel({
         }),
       });
       const payload = await resp.json();
+      if (version !== generation.current) return;
       if (!resp.ok) {
         setError(extractErrorMessage(payload, resp.status));
         return;
@@ -107,9 +127,10 @@ export function PricingConversionPanel({
       setConfirmedResult(payload as PricingConfirmResponse);
       onWriteCompleted();
     } catch (err) {
+      if (version !== generation.current) return;
       setError(err instanceof Error ? err.message : "确认写入 ERPNext 采购单价失败");
     } finally {
-      setConfirming(false);
+      if (version === generation.current) setConfirming(false);
     }
   }
 
@@ -127,7 +148,7 @@ export function PricingConversionPanel({
                 id="pricing-tracker-select"
                 className="select"
                 value={trackerName}
-                onChange={(e) => setTrackerName(e.target.value)}
+                onChange={(e) => { clearDraft(); setTrackerName(e.target.value); }}
               >
                 <option value="">-- 请选择或右侧手动输入追踪 ID --</option>
                 {trackers.map((t) => (
@@ -146,7 +167,7 @@ export function PricingConversionPanel({
                 className="input"
                 placeholder="例如 TRK-0002"
                 value={trackerName}
-                onChange={(e) => setTrackerName(e.target.value)}
+                onChange={(e) => { clearDraft(); setTrackerName(e.target.value); }}
               />
             </div>
           </div>
@@ -180,7 +201,7 @@ export function PricingConversionPanel({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={loadingDraft || !trackerName.trim()}
+              disabled={confirming || loadingDraft || !trackerName.trim()}
             >
               {loadingDraft ? "正在匹配 PR 缺口与历史价..." : "匹配 PR 缺口并生成单价录入草案"}
             </button>
@@ -290,7 +311,7 @@ export function PricingConversionPanel({
             <button
               type="button"
               className="btn btn-confirm"
-              disabled={confirming || trackerName.trim() !== convertResult.draft.tracker_name ||
+              disabled={confirming || !!confirmedResult || trackerName.trim() !== convertResult.draft.tracker_name ||
                 items.length === 0 || items.some((i) =>
                   !i.supplier || i.unit_price <= 0 || !i.currency ||
                   i.currency !== convertResult.draft.target_currency

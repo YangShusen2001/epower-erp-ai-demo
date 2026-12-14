@@ -60,6 +60,7 @@ export interface SODraftLine {
 }
 
 export interface SODraft {
+  draft_id: string;
   customer: string;
   customer_matched_in_erp: boolean;
   delivery_date: string | null;
@@ -118,6 +119,7 @@ export interface BOMDraftLine {
 }
 
 export interface BOMDraft {
+  draft_id: string;
   tracker_name: string;
   finished_item_code: string;
   items: BOMDraftLine[];
@@ -162,6 +164,7 @@ export interface PricingDraftLine {
 }
 
 export interface PricingDraft {
+  draft_id: string;
   target_currency: string;
   tracker_name: string;
   material_request: string;

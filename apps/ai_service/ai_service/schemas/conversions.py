@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -45,6 +46,7 @@ class SODraftLine(BaseModel):
 
 
 class SODraft(BaseModel):
+    draft_id: str = Field(default_factory=lambda: str(uuid4()))
     customer: str = ""
     customer_matched_in_erp: bool = False
     delivery_date: str | None = None
@@ -87,6 +89,7 @@ class SOConfirmLine(BaseModel):
 
 
 class SOConfirmRequest(BaseModel):
+    draft_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
     customer: str = Field(min_length=1)
     delivery_date: str = Field(min_length=10)
     company: str | None = None
@@ -154,6 +157,7 @@ class BOMDraftLine(BaseModel):
 
 
 class BOMDraft(BaseModel):
+    draft_id: str = Field(default_factory=lambda: str(uuid4()))
     tracker_name: str = ""
     finished_item_code: str = ""
     items: list[BOMDraftLine] = Field(default_factory=list)
@@ -183,6 +187,8 @@ class BOMConfirmLine(BaseModel):
 
 
 class BOMConfirmRequest(BaseModel):
+    finished_item_code: str = Field(min_length=1)
+    draft_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
     tracker_name: str = Field(min_length=1)
     items: list[BOMConfirmLine] = Field(min_length=1)
 
@@ -234,6 +240,7 @@ class PricingDraftLine(BaseModel):
 
 
 class PricingDraft(BaseModel):
+    draft_id: str = Field(default_factory=lambda: str(uuid4()))
     target_currency: str = ""
     tracker_name: str
     material_request: str = ""
@@ -266,6 +273,7 @@ class PricingConfirmLine(BaseModel):
 
 
 class PricingConfirmRequest(BaseModel):
+    draft_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
     tracker_name: str = Field(min_length=1)
     items: list[PricingConfirmLine] = Field(min_length=1)
 

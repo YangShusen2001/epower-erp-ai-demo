@@ -10,6 +10,7 @@ from ai_service.interfaces.knowledge import KnowledgeRetriever
 from ai_service.interfaces.llm import LLMProviderRouter
 from ai_service.services.audit import AuditLogger
 from ai_service.services.conversions import ConversionService
+from ai_service.services.drafts import DraftStore
 
 
 def get_settings(request: Request) -> AISettings:
@@ -33,12 +34,14 @@ def get_audit_logger(request: Request) -> AuditLogger:
 
 
 def get_conversion_service(
+    request: Request,
     llm_router: Annotated[LLMProviderRouter, Depends(get_llm_router)],
     erp_adapter: Annotated[ERPAdapter, Depends(get_erp_adapter)],
     knowledge_retriever: Annotated[KnowledgeRetriever, Depends(get_knowledge_retriever)],
     audit_logger: Annotated[AuditLogger, Depends(get_audit_logger)],
 ) -> ConversionService:
     return ConversionService(
+        drafts=request.app.state.drafts,
         llm_router=llm_router,
         erp_adapter=erp_adapter,
         knowledge_retriever=knowledge_retriever,
@@ -59,6 +62,7 @@ def attach_app_state(
     knowledge_retriever: KnowledgeRetriever,
     audit_logger: AuditLogger,
 ) -> None:
+    app.state.drafts = DraftStore(settings.rag_persist_dir)
     app.state.settings = settings
     app.state.llm_router = llm_router
     app.state.erp_adapter = erp_adapter

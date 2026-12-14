@@ -128,6 +128,10 @@ class ERPAdapter(Protocol):
         auth_header: str | None = None,
     ) -> MasterDataSnapshot: ...
 
+    def confirm_draft(
+        self, draft_id: str, kind: str, payload: dict[str, Any], *, auth_header: str | None = None
+    ) -> dict[str, Any]: ...
+
     def create_sales_order(
         self,
         payload: SOConfirmInput,
@@ -460,6 +464,26 @@ class ERPNextAdapter:
             auth_header=auth_header,
         )
         return str(rows[0]["name"]) if rows else None
+
+    def confirm_draft(
+        self, draft_id: str, kind: str, payload: dict[str, Any], *, auth_header: str | None = None
+    ) -> dict[str, Any]:
+        body = dict(payload)
+        if kind == "so":
+            company = self._resolve_company(payload.get("company"), auth_header=auth_header)
+            warehouse = self._resolve_warehouse(company, auth_header=auth_header)
+            body["company"] = company
+            body["items"] = [dict(line, warehouse=warehouse) for line in payload["items"]]
+            body["selling_price_list"] = self._resolve_selling_price_list(auth_header=auth_header)
+        result = self._request(
+            "POST",
+            "/api/method/epower_erp.api.ai_confirmation.confirm_draft",
+            json_body={"draft_id": draft_id, "kind": kind, "payload": json.dumps(body)},
+            auth_header=auth_header,
+        )
+        if not isinstance(result, dict):
+            raise ERPAdapterError(502, "ERP 未返回确认结果")
+        return result
 
     def create_sales_order(
         self,

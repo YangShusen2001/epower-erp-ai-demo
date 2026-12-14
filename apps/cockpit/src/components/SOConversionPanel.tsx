@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   extractErrorMessage,
   type RequestedProviderMode,
@@ -28,8 +28,22 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
   const [items, setItems] = useState<SODraftLine[]>([]);
   const [confirmedResult, setConfirmedResult] = useState<SOConfirmResponse | null>(null);
 
+  const generation = useRef(0);
+
+  function clearDraft() {
+    generation.current++;
+    setConvertResult(null);
+    setItems([]);
+    setConfirmedResult(null);
+    setError("");
+    setLoadingDraft(false);
+    setConfirming(false);
+  }
+
   async function handleGenerateDraft(e: React.FormEvent) {
     e.preventDefault();
+    clearDraft();
+    const version = generation.current;
     setError("");
     setConfirmedResult(null);
     setLoadingDraft(true);
@@ -46,6 +60,7 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
         body: form,
       });
       const payload = await resp.json();
+      if (version !== generation.current) return;
       if (!resp.ok) {
         setError(extractErrorMessage(payload, resp.status));
         return;
@@ -56,9 +71,10 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
       setDeliveryDate(data.draft.delivery_date || "");
       setItems(data.draft.items);
     } catch (err) {
+      if (version !== generation.current) return;
       setError(err instanceof Error ? err.message : "生成销售订单（SO）草案失败");
     } finally {
-      setLoadingDraft(false);
+      if (version === generation.current) setLoadingDraft(false);
     }
   }
 
@@ -87,6 +103,8 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
   }
 
   async function handleConfirmWrite() {
+    if (!convertResult || confirmedResult || confirming) return;
+    const version = generation.current;
     setError("");
     setConfirming(true);
     try {
@@ -94,6 +112,7 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          draft_id: convertResult.draft.draft_id,
           customer,
           delivery_date: deliveryDate,
           submit: submitOnCreate,
@@ -107,6 +126,7 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
         }),
       });
       const payload = await resp.json();
+      if (version !== generation.current) return;
       if (!resp.ok) {
         setError(extractErrorMessage(payload, resp.status));
         return;
@@ -114,9 +134,10 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
       setConfirmedResult(payload as SOConfirmResponse);
       onWriteCompleted();
     } catch (err) {
+      if (version !== generation.current) return;
       setError(err instanceof Error ? err.message : "确认创建销售订单（SO）失败");
     } finally {
-      setConfirming(false);
+      if (version === generation.current) setConfirming(false);
     }
   }
 
@@ -151,7 +172,7 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
           </div>
 
           <div className="row-actions">
-            <button type="submit" className="btn btn-primary" disabled={loadingDraft}>
+            <button type="submit" className="btn btn-primary" disabled={confirming || loadingDraft}>
               {loadingDraft ? "正在解析生成草案..." : "AI 解析生成销售订单（SO）草案"}
             </button>
             <span className="muted">仅生成待确认草案，绝不自动写入 ERPNext</span>
@@ -303,7 +324,7 @@ export function SOConversionPanel({ providerMode, onWriteCompleted }: SOConversi
               <button
                 type="button"
                 className="btn btn-confirm"
-                disabled={confirming || items.length === 0 || !customer || !deliveryDate}
+                disabled={confirming || !!confirmedResult || items.length === 0 || !customer || !deliveryDate}
                 onClick={handleConfirmWrite}
               >
                 {confirming ? "正在写入 ERPNext..." : "人工核对无误，确认写入 ERPNext"}

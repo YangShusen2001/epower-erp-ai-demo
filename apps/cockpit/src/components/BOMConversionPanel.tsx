@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   extractErrorMessage,
   type BOMConfirmResponse,
@@ -33,15 +33,28 @@ export function BOMConversionPanel({
   const [confirmedResult, setConfirmedResult] = useState<BOMConfirmResponse | null>(null);
 
   function handleSelectTracker(nextTracker: string) {
+    clearDraft();
     setTrackerName(nextTracker);
     const matched = trackers.find((t) => t.name === nextTracker);
-    if (matched) {
-      setFinishedItemCode(matched.item_code);
-    }
+    setFinishedItemCode(matched?.item_code ?? "");
+  }
+
+  const generation = useRef(0);
+
+  function clearDraft() {
+    generation.current++;
+    setConvertResult(null);
+    setItems([]);
+    setConfirmedResult(null);
+    setError("");
+    setLoadingDraft(false);
+    setConfirming(false);
   }
 
   async function handleGenerateDraft(e: React.FormEvent) {
     e.preventDefault();
+    clearDraft();
+    const version = generation.current;
     setError("");
     setConfirmedResult(null);
     setLoadingDraft(true);
@@ -50,8 +63,8 @@ export function BOMConversionPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          tracker_name: trackerName || null,
-          finished_item_code: finishedItemCode,
+          tracker_name: trackerName.trim() || null,
+          finished_item_code: finishedItemCode.trim(),
           process_description: processDescription,
           provider_mode: providerMode,
           top_k: 4,
@@ -59,6 +72,7 @@ export function BOMConversionPanel({
         }),
       });
       const payload = await resp.json();
+      if (version !== generation.current) return;
       if (!resp.ok) {
         setError(extractErrorMessage(payload, resp.status));
         return;
@@ -70,9 +84,10 @@ export function BOMConversionPanel({
         setFinishedItemCode(data.draft.finished_item_code);
       }
     } catch (err) {
+      if (version !== generation.current) return;
       setError(err instanceof Error ? err.message : "生成物料清单（BOM）草案失败");
     } finally {
-      setLoadingDraft(false);
+      if (version === generation.current) setLoadingDraft(false);
     }
   }
 
@@ -100,6 +115,8 @@ export function BOMConversionPanel({
   }
 
   async function handleConfirmWrite() {
+    if (!convertResult || confirmedResult || confirming) return;
+    const version = generation.current;
     setError("");
     setConfirming(true);
     try {
@@ -107,7 +124,9 @@ export function BOMConversionPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          tracker_name: trackerName,
+          draft_id: convertResult.draft.draft_id,
+          tracker_name: convertResult.draft.tracker_name,
+          finished_item_code: convertResult.draft.finished_item_code,
           items: items.map((row) => ({
             item_code: row.item_code,
             qty: Number(row.qty),
@@ -116,6 +135,7 @@ export function BOMConversionPanel({
         }),
       });
       const payload = await resp.json();
+      if (version !== generation.current) return;
       if (!resp.ok) {
         setError(extractErrorMessage(payload, resp.status));
         return;
@@ -123,9 +143,10 @@ export function BOMConversionPanel({
       setConfirmedResult(payload as BOMConfirmResponse);
       onWriteCompleted();
     } catch (err) {
+      if (version !== generation.current) return;
       setError(err instanceof Error ? err.message : "回写 ERPNext 草稿 BOM 失败");
     } finally {
-      setConfirming(false);
+      if (version === generation.current) setConfirming(false);
     }
   }
 
@@ -163,13 +184,13 @@ export function BOMConversionPanel({
                   className="input"
                   placeholder="追踪 ID，如 TRK-0001"
                   value={trackerName}
-                  onChange={(e) => setTrackerName(e.target.value)}
+                  onChange={(e) => handleSelectTracker(e.target.value)}
                 />
                 <input
                   className="input"
                   placeholder="成品编码，如 FG-LOCK-01"
                   value={finishedItemCode}
-                  onChange={(e) => setFinishedItemCode(e.target.value)}
+                  onChange={(e) => { clearDraft(); setFinishedItemCode(e.target.value); }}
                 />
               </div>
             </div>
@@ -192,7 +213,7 @@ export function BOMConversionPanel({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={loadingDraft || !processDescription.trim()}
+              disabled={confirming || loadingDraft || !processDescription.trim()}
             >
               {loadingDraft ? "正在检索工程知识库并生成 BOM 草案..." : "结合工程知识库（RAG）生成 BOM 草案"}
             </button>
@@ -293,7 +314,9 @@ export function BOMConversionPanel({
               <button
                 type="button"
                 className="btn btn-confirm"
-                disabled={confirming || !trackerName.trim() || items.length === 0}
+                disabled={confirming || !!confirmedResult || !trackerName.trim() || items.length === 0 ||
+                  trackerName.trim() !== convertResult.draft.tracker_name ||
+                  finishedItemCode.trim() !== convertResult.draft.finished_item_code}
                 onClick={handleConfirmWrite}
               >
                 {confirming ? "正在回写草稿 BOM..." : "人工审查确认，回写 ERPNext 草稿 BOM"}
