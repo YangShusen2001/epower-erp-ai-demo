@@ -391,6 +391,7 @@ frappe.ui.form.on("SO Line Tracker", {
 				__("核算净缺口并生成 PR"),
 				() => {
 					epower_erp.open_net_shortage_pr_dialog({
+						replace_material_request: frm.doc.material_request || null,
 						tracker_name: frm.doc.name,
 						default_required_date: frm.doc.delivery_date,
 						on_success: () => frm.reload_doc(),

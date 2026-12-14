@@ -3,6 +3,7 @@ frappe.provide("epower_erp");
 epower_erp.open_net_shortage_pr_dialog = function ({
 	tracker_name,
 	default_required_date,
+	replace_material_request = null,
 	on_success = null,
 }) {
 	const esc = frappe.utils.escape_html;
@@ -32,6 +33,7 @@ epower_erp.open_net_shortage_pr_dialog = function ({
 			? `<div class="alert alert-success py-2 mb-2">全部子物料净缺口为 0，确认后将直接标记为「齐料完成」且不生成零数量请购单。</div>`
 			: `<div class="alert alert-info py-2 mb-2">仅将净缺口大于 0 的物料写入采购请购单（PR）。</div>`;
 		return `
+			${replace_material_request ? `<div class="alert alert-warning">共享在途已取消。确认后将撤销原请购单 ${esc(replace_material_request)} 并按最新缺口重新核算。请先撤销关联采购订单及草稿。</div>` : ""}
 			${readyNote}
 			<table class="table table-bordered table-sm mb-0">
 				<thead>
@@ -85,6 +87,7 @@ epower_erp.open_net_shortage_pr_dialog = function ({
 						freeze: true,
 						args: {
 							tracker_name,
+							replace_material_request,
 							required_date: vals.required_date || null,
 						},
 					});

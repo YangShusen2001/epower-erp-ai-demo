@@ -20,7 +20,9 @@ from epower_erp.controllers.procurement import (
     _record_po_gate_block_on_trackers,
     build_pr_pricing_states,
     get_uncovered_mr_item_quantities,
+    has_lost_supply,
     query_linked_pos_for_tracker,
+    require_current_supply,
 )
 from epower_erp.patches.v1_0.backfill_tracker_stock_uom import _lookup_item_uom_factor
 from epower_erp.rules.procurement import (
@@ -147,7 +149,8 @@ def _fetch_existing_allocations(
         SELECT item_code, allocated_stock_qty, allocated_po_qty, allocated_po_details
         FROM `tabSO Supply Allocation`
         WHERE company=%s AND item_code IN %s AND status='已占用' AND so_line_tracker != %s
-        """ + (" FOR UPDATE" if lock else ""),
+        """
+        + (" FOR UPDATE" if lock else ""),
         (company, tuple(item_codes), exclude_tracker),
         as_dict=True,
     )
@@ -212,8 +215,10 @@ def _fetch_supplies_for_items(
         SELECT b.item_code, b.actual_qty, b.reserved_qty, b.ordered_qty
         FROM `tabBin` b JOIN `tabWarehouse` w ON w.name=b.warehouse
         WHERE w.company=%s AND w.is_group=0 AND b.item_code IN %s
-        """ + (" FOR UPDATE" if lock else ""),
-        (company, tuple(item_codes)), as_dict=True,
+        """
+        + (" FOR UPDATE" if lock else ""),
+        (company, tuple(item_codes)),
+        as_dict=True,
     )
     bin_totals: dict[str, dict[str, float]] = {}
     for row in bin_rows:
@@ -224,6 +229,32 @@ def _fetch_supplies_for_items(
         bucket["actual_qty"] += flt(row.get("actual_qty"))
         bucket["reserved_qty"] += flt(row.get("reserved_qty"))
         bucket["ordered_qty"] += flt(row.get("ordered_qty"))
+
+    # Use net accepted receipts, including returns, in stock units. Completed POs
+    # disappear from the open supply query but still own their received inventory.
+    for child, parent, link, extra in (
+        ("Purchase Receipt Item", "Purchase Receipt", "purchase_order_item", ""),
+        ("Purchase Invoice Item", "Purchase Invoice", "po_detail", "AND voucher.update_stock=1"),
+    ):
+        movements = frappe.db.sql(
+            f"""SELECT line.item_code, line.stock_qty
+                FROM `tab{child}` line
+                JOIN `tab{parent}` voucher ON voucher.name=line.parent
+                JOIN `tabPurchase Order Item` poi ON poi.name=line.{link}
+                JOIN `tabPurchase Order` po ON po.name=poi.parent
+                LEFT JOIN `tabMaterial Request` mr ON mr.name=poi.material_request
+                JOIN `tabSO Line Tracker` t ON t.name=COALESCE(
+                    NULLIF(poi.epower_so_line_tracker,''),NULLIF(po.epower_so_line_tracker,''),
+                    mr.epower_so_line_tracker)
+                WHERE voucher.docstatus=1 AND voucher.company=%s AND po.docstatus=1
+                  AND t.current_stage!=%s AND t.name!=%s AND line.item_code IN %s
+                  {extra}"""
+            + (" FOR UPDATE" if lock else ""),
+            (company, STAGE_CANCELLED, exclude_tracker, tuple(item_codes)),
+        )
+        for code, stock_qty in movements:
+            if code in bin_totals:
+                bin_totals[code]["reserved_qty"] += flt(stock_qty)
 
     po_rows = frappe.db.sql(
         """
@@ -247,7 +278,8 @@ def _fetch_supplies_for_items(
           AND IFNULL(poi.epower_so_line_tracker, '') = ''
           AND IFNULL(po.epower_so_line_tracker, '') = ''
           AND IFNULL(mr.epower_so_line_tracker, '') = ''
-        """ + (" FOR UPDATE" if lock else ""),
+        """
+        + (" FOR UPDATE" if lock else ""),
         {"company": company, "item_codes": tuple(item_codes)},
         as_dict=True,
     )
@@ -312,10 +344,7 @@ def _resolve_so_stock_demand(tracker: Any, bom: Any) -> tuple[float, float, floa
     so_qty = flt((soi_vals or {}).get("qty") or tracker.get("qty") or 0)
     so_uom = str((soi_vals or {}).get("uom") or tracker.get("uom") or item_stock_uom or "").strip()
     so_stock_uom = str(
-        (soi_vals or {}).get("stock_uom")
-        or tracker.get("stock_uom")
-        or item_stock_uom
-        or so_uom
+        (soi_vals or {}).get("stock_uom") or tracker.get("stock_uom") or item_stock_uom or so_uom
     ).strip()
     so_factor = flt(
         (soi_vals or {}).get("conversion_factor") or tracker.get("conversion_factor") or 0
@@ -346,7 +375,8 @@ def _compute_live_shortage_for_tracker(
     tracker: Any,
     required_date: str | None = None,
     item_required_dates: str | dict[str, Any] | None = None,
-    *, lock: bool = False,
+    *,
+    lock: bool = False,
 ) -> tuple[Any, date, Any]:
     active_bom = str(tracker.get("active_bom") or "")
     if not active_bom or not frappe.db.exists("BOM", active_bom):
@@ -584,6 +614,7 @@ def generate_pr_for_tracker(
     tracker_name: str,
     required_date: str | None = None,
     item_required_dates: str | dict[str, Any] | None = None,
+    replace_material_request: str | None = None,
 ) -> dict[str, Any]:
     """Compute net shortage from native Bin/PO and submit Material Request (or mark ready)."""
     user = frappe.session.user or "Guest"
@@ -593,6 +624,20 @@ def generate_pr_for_tracker(
 
     tracker = get_tracker_or_throw(tracker_name)
     tracker = frappe.get_doc("SO Line Tracker", tracker.name, for_update=True)
+    if replace_material_request:
+        if tracker.material_request != replace_material_request or not has_lost_supply(
+            replace_material_request
+        ):
+            frappe.throw(_("原请购单已改变或未失效，请刷新追踪行"))
+        if _mr_has_existing_active_po(replace_material_request):
+            frappe.throw(_("请先撤销原请购单的关联采购订单和草稿，再重新核算"))
+        # Explicit planner confirmation only. Reversal and replacement share the HTTP
+        # transaction so failed regeneration cannot leave the old request cancelled.
+        old = frappe.get_doc("Material Request", replace_material_request, for_update=True)
+        if old.epower_so_line_tracker != tracker.name or old.docstatus != 1:
+            frappe.throw(_("原请购单与追踪行不匹配"))
+        old.cancel()
+        tracker = frappe.get_doc("SO Line Tracker", tracker.name, for_update=True)
     active_bom = str(tracker.get("active_bom") or "")
     if active_bom and frappe.db.exists("BOM", active_bom):
         bom_for_lock = frappe.get_doc("BOM", active_bom)
@@ -846,6 +891,7 @@ def record_pr_item_pricing(
     if mr_doc.docstatus != 1:
         frappe.throw(_("仅已提交的采购请购单（PR）可录入采购单价"), frappe.ValidationError)
 
+    require_current_supply(mr_name)
     parsed_entries = _parse_json_list(items)
     if not parsed_entries:
         frappe.throw(_("请至少录入一条缺口物料的采购单价与供应商"), frappe.ValidationError)
@@ -886,9 +932,7 @@ def record_pr_item_pricing(
             except (TypeError, ValueError):
                 parsed_price = None
 
-        raw_supplier = str(
-            entry.get("supplier") or entry.get("designated_supplier") or ""
-        ).strip()
+        raw_supplier = str(entry.get("supplier") or entry.get("designated_supplier") or "").strip()
         try:
             valid_price, valid_supplier = validate_pricing_entry(
                 item_code=item_code,
@@ -1024,6 +1068,7 @@ def convert_pr_to_purchase_orders(
         if mr_doc.docstatus != 1:
             frappe.throw(_("采购请购单 {0} 尚未提交").format(mr_name), frappe.ValidationError)
 
+        require_current_supply(mr_name)
         existing_pos = _mr_has_existing_active_po(mr_name)
         uncovered_by_mri = get_uncovered_mr_item_quantities(mr_name, include_draft_pos=True)
         if existing_pos and not uncovered_by_mri:

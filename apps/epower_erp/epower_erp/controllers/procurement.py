@@ -50,7 +50,8 @@ def get_active_buying_item_price_rate(
     item_code: str,
     supplier: str = "",
     item_price_name: str = "",
-    *, currency: str,
+    *,
+    currency: str,
 ) -> float | None:
     """Return active buying Item Price rate for item (and optional supplier), or None."""
     if not item_code:
@@ -62,8 +63,15 @@ def get_active_buying_item_price_rate(
         ip = frappe.db.get_value(
             "Item Price",
             item_price_name,
-            ["item_code", "buying", "price_list_rate", "supplier", "valid_from", "valid_upto",
-             "currency"],
+            [
+                "item_code",
+                "buying",
+                "price_list_rate",
+                "supplier",
+                "valid_from",
+                "valid_upto",
+                "currency",
+            ],
             as_dict=True,
         )
         if not ip or ip.currency != currency:
@@ -146,6 +154,25 @@ def release_supply_allocations_for_tracker(
     return len(active_names)
 
 
+def has_lost_supply(material_request: str) -> bool:
+    """A cancelled shared PO invalidates the original net-shortage calculation."""
+    if not material_request:
+        return False
+    lost = frappe.db.sql(
+        """SELECT item_code FROM `tabSO Supply Allocation`
+           WHERE material_request=%s
+             AND gross_qty - net_shortage_qty - allocated_stock_qty - allocated_po_qty > 0.000001
+           LIMIT 1 FOR UPDATE""",
+        (material_request,),
+    )
+    return bool(lost)
+
+
+def require_current_supply(material_request: str) -> None:
+    if has_lost_supply(material_request):
+        frappe.throw("共享在途已取消，请撤销关联采购订单后由计划员重新核算净缺口")
+
+
 def release_po_allocations_on_po_cancel(
     po_name: str,
     *,
@@ -203,16 +230,47 @@ def release_po_allocations_on_po_cancel(
             note = f"{reason}，请重新核算净缺口"
             apply_tracker_transition(
                 tracker,
-                dict(current_stage=STAGE_PENDING_PR, current_owner_roles="计划员",
-                     stage_entered_at=ts, blocking_reason=note, pricing_status=PRICING_NOT_STARTED),
-                HistoryEntrySpec(event_time=ts, event_type="采购订单取消",
-                                 from_stage=tracker.current_stage, to_stage=STAGE_PENDING_PR,
-                                 actor=frappe.session.user, actor_role="执行采购", note=note),
+                dict(
+                    current_stage=STAGE_PENDING_PR,
+                    current_owner_roles="计划员",
+                    stage_entered_at=ts,
+                    blocking_reason=note,
+                    pricing_status=PRICING_NOT_STARTED,
+                ),
+                HistoryEntrySpec(
+                    event_time=ts,
+                    event_type="采购订单取消",
+                    from_stage=tracker.current_stage,
+                    to_stage=STAGE_PENDING_PR,
+                    actor=frappe.session.user,
+                    actor_role="执行采购",
+                    note=note,
+                ),
             )
             tracker.save(ignore_permissions=True)
             publish_tracker_update(tracker.name)
         elif tracker.material_request:
-            tracker.db_set("blocking_reason", f"{reason}，原在途占用失效，请复核请购缺口")
+            note = f"{reason}，请撤销关联采购订单后由计划员重新核算净缺口"
+            apply_tracker_transition(
+                tracker,
+                dict(
+                    current_stage=STAGE_PENDING_PR,
+                    current_owner_roles="计划员",
+                    stage_entered_at=ts,
+                    blocking_reason=note,
+                ),
+                HistoryEntrySpec(
+                    event_time=ts,
+                    event_type="采购订单取消",
+                    from_stage=tracker.current_stage,
+                    to_stage=STAGE_PENDING_PR,
+                    actor=frappe.session.user,
+                    actor_role="执行采购",
+                    note=note,
+                ),
+            )
+            tracker.save(ignore_permissions=True)
+            publish_tracker_update(tracker.name)
         updated += 1
     return updated
 
@@ -448,6 +506,7 @@ def _validate_purchase_order_gate(doc: Any, *, is_submit: bool) -> None:
                 frappe.db.get_value("SO Line Tracker", row_tracker, "material_request") or ""
             ).strip()
 
+        require_current_supply(row_mr_name)
         if not mr_item_name and row_mr_name and frappe.db.exists("Material Request", row_mr_name):
             matched_mri = frappe.db.get_value(
                 "Material Request Item",
@@ -462,6 +521,7 @@ def _validate_purchase_order_gate(doc: Any, *, is_submit: bool) -> None:
                 "Material Request",
                 str(frappe.db.get_value("Material Request Item", mr_item_name, "parent") or ""),
             )
+            require_current_supply(mr_doc.name)
             matching_states = [
                 st
                 for st in build_pr_pricing_states(mr_doc, row_tracker)
@@ -722,12 +782,13 @@ def _sync_trackers_on_po_removed(doc: Any, *, exclude_po: str = "") -> None:
             tracker.name, material_request, exclude_po=exclude_po
         )
         remaining_pos = [str(row["name"]) for row in linked_rows]
-        draft_pos = [
-            str(row["name"]) for row in linked_rows if int(row.get("docstatus") or 0) == 0
-        ]
-        all_covered = _all_mr_lines_covered_by_submitted_po(
-            material_request, exclude_po=exclude_po
-        )
+        draft_pos = [str(row["name"]) for row in linked_rows if int(row.get("docstatus") or 0) == 0]
+        all_covered = _all_mr_lines_covered_by_submitted_po(material_request, exclude_po=exclude_po)
+        if tracker.current_stage == STAGE_PENDING_PR and material_request:
+            # Keep the recalculation gate while outstanding dedicated POs are unwound.
+            tracker.db_set("linked_purchase_orders", ", ".join(remaining_pos))
+            publish_tracker_update(tracker.name)
+            continue
         updates, history = build_po_cancelled_tracker_update(
             current_stage=str(tracker.get("current_stage") or ""),
             remaining_pos=remaining_pos,

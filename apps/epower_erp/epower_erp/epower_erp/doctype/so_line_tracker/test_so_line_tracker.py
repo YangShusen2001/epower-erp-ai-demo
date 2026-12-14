@@ -2148,6 +2148,25 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         self.assertAlmostEqual(float(prev_c["lines"][0]["on_time_ordered_qty"]), 0.0)
         self.assertAlmostEqual(float(prev_c["lines"][0]["net_shortage"]), 40.0)
 
+        # The general PO was part of the original PR calculation.
+        frappe.set_user("Administrator")
+        frappe.db.savepoint("lost_supply")
+        try:
+            frappe.get_doc("Purchase Order", conv_b["purchase_orders"][0]["name"]).cancel()
+            frappe.get_doc("Purchase Order", gen_po.name).cancel()
+            with self.assertRaisesRegex(frappe.ValidationError, "重新核算"):
+                convert_pr_to_purchase_orders(tracker_name=t_b)
+            self.assertEqual(preview_net_shortage(t_b)["lines"][0]["net_shortage"], 60)
+            rebuilt = generate_pr_for_tracker(
+                t_b, replace_material_request=res_b["material_request"]
+            )
+            self.assertEqual(rebuilt["shortage_lines"][0]["net_shortage"], 60)
+            self.assertEqual(
+                frappe.db.get_value("Material Request", res_b["material_request"], "docstatus"), 2
+            )
+        finally:
+            frappe.db.rollback(save_point="lost_supply")
+
         # Cancel SO-A -> releases SO-A's 80 stock; SO-D (needs 50) now becomes 齐料完成
         frappe.set_user("Administrator")
         so_a.reload()
@@ -2182,6 +2201,61 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         gen_po.cancel()
         self.assertEqual(get_so_line_tracker_detail(t_e)["current_stage"], STAGE_PENDING_PR)
         self.assertEqual(preview_net_shortage(t_e)["lines"][0]["net_shortage"], 20)
+
+    def test_dedicated_receipt_and_return_do_not_free_earmarked_stock(self) -> None:
+        from erpnext.buying.doctype.purchase_order.purchase_order import make_purchase_receipt
+        from erpnext.stock.doctype.purchase_receipt.purchase_receipt import make_purchase_return
+
+        frappe.set_user("Administrator")
+        code = self._ensure_item("TEST-RC-" + frappe.generate_hash(length=6), "专用收货")
+        so = self._create_and_submit_two_line_so()
+        first, other = [r["name"] for r in list_so_line_trackers(sales_order=so.name)]
+        for name in (first, other):
+            self._advance_tracker_to_approved_bom(name, [{"item_code": code, "qty": 1}])
+        frappe.set_user("Administrator")
+        generate_pr_for_tracker(first)
+        record_pr_item_pricing(
+            first,
+            [
+                {
+                    "item_code": code,
+                    "supplier": self.supplier,
+                    "unit_price": 10,
+                    "currency": self.currency,
+                }
+            ],
+        )
+        po = convert_pr_to_purchase_orders(tracker_name=first)["purchase_orders"][0]["name"]
+        submit_purchase_order(po)
+        for qty in (20, 30):
+            receipt = make_purchase_receipt(po)
+            receipt.items[0].qty = qty
+            receipt.items[0].received_qty = qty
+            receipt.insert()
+            receipt.submit()
+            with self.subTest(qty=qty):
+                self.assertEqual(preview_net_shortage(other)["lines"][0]["available_qty"], 0)
+        # Free stock must survive the return too. A frozen 50-unit reservation
+        # would incorrectly consume this unrelated receipt after returning 30.
+        extra = frappe.get_doc(
+            {
+                "doctype": "Stock Entry",
+                "stock_entry_type": "Material Receipt",
+                "company": self.company,
+                "posting_date": nowdate(),
+                "items": [
+                    {"item_code": code, "qty": 7, "t_warehouse": self.warehouse, "basic_rate": 10}
+                ],
+            }
+        )
+        extra.insert()
+        extra.submit()
+        returned = make_purchase_return(receipt.name)
+        returned.insert()
+        returned.submit()
+        self.assertEqual(preview_net_shortage(other)["lines"][0]["available_qty"], 7)
+        returned.cancel()
+        self.assertEqual(preview_net_shortage(other)["lines"][0]["available_qty"], 7)
 
     def test_cross_uom_so_qty_conversion_and_legacy_backfill(self) -> None:
         frappe.set_user("Administrator")
