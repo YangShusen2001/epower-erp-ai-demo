@@ -8,6 +8,8 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .venv/
 venv/
 .coverage
@@ -33,3 +35,6 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local interview deliverables & media
+deliverables/
