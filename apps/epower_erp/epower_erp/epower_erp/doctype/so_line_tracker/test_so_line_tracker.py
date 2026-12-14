@@ -1881,6 +1881,16 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         frappe.db.set_value(
             "SO Reminder Timer", active_timer, "next_remind_at", datetime(2026, 12, 13, 14, 0, 0)
         )
+        failed = scan_and_dispatch_due_reminders(
+            now=datetime(2026, 12, 13, 14),
+            channels={
+                channel: InMemoryRecorderChannel(channel_name=channel, fail_attempts=100)
+                for channel in (CHANNEL_SMTP, CHANNEL_WECOM)
+            },
+        )
+        self.assertEqual(failed["escalated"], 0)
+        self.assertEqual(failed["escalation_attempted"], 1)
+        self.assertFalse(frappe.db.get_value("SO Reminder Timer", active_timer, "is_escalated"))
         esc_res = scan_and_dispatch_due_reminders(
             now=datetime(2026, 12, 13, 14, 0, 0), channels=channels
         )
@@ -2002,6 +2012,8 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
         with self.assertRaises(frappe.PermissionError):
             trigger_reminder_scan_now()
 
+        # Exercise the public scan with outbound disabled even on a later test date.
+        self._configure_reminder_settings(outbound_enabled=0)
         frappe.set_user(TEST_USERS["System Manager"])
         manual_res = trigger_reminder_scan_now()
         self.assertIn("scanned", manual_res)
@@ -2533,6 +2545,19 @@ class TestSOLineTrackerIntegration(FrappeTestCase):
             "bom_name"
         ]
         submit_bom_for_review(bom, revision_note="提前审核")
+        from epower_erp.controllers.reminders import backfill_active_timers
+
+        original = frappe.get_doc("SO Line Tracker", name)
+        sent = next(
+            log.action_time
+            for log in original.bom_review_logs
+            if log.bom_name == bom and log.action == "提交审核"
+        )
+        frappe.db.set_value("SO Reminder Timer", active()["bom_review"], "is_active", 0)
+        backfill_active_timers()
+        self.assertEqual(
+            frappe.db.get_value("SO Reminder Timer", active()["bom_review"], "entered_at"), sent
+        )
         frappe.set_user(TEST_USERS["研发主管"])
         reject_bom(bom, reject_reason="修订单耗")
         revision = active()["bom_draft"]

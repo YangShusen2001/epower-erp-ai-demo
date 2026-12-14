@@ -14,6 +14,7 @@ from epower_erp.epower_erp.doctype.so_reminder_settings.so_reminder_settings imp
 from epower_erp.notifications.base import DeliveryResult, NotificationChannel
 from epower_erp.notifications.smtp import SMTPNotificationChannel
 from epower_erp.notifications.wecom import WeComWebhookChannel
+from epower_erp.rules.bom_review import BOM_ACTION_SUBMIT
 from epower_erp.rules.reminders import (
     CHANNEL_INTERNAL,
     CHANNEL_SMTP,
@@ -193,6 +194,24 @@ def sync_timers_for_tracker(
     created_names: list[str] = []
     for spec in plan.to_create:
         entered = spec.entered_at
+        if now and spec.node_key == "bom_review":
+            submitted = [
+                get_datetime(log.action_time)
+                for log in tracker.bom_review_logs
+                if log.bom_name == tracker.active_bom
+                and log.action == BOM_ACTION_SUBMIT
+                and log.action_time
+            ]
+            if not submitted:
+                submitted = [
+                    get_datetime(h.event_time)
+                    for h in tracker.history
+                    if h.event_type == "提交BOM审核"
+                    and (h.note or "").startswith(f"提交 {tracker.active_bom}（")
+                    and h.event_time
+                ]
+            if submitted:
+                entered = max(submitted)
         if now and spec.node_key == "bom_draft" and tracker.active_bom:
             # A rejected BOM may predate or follow the current release stage.
             rejected = [h.event_time for h in tracker.history if h.event_type == "BOM审核驳回"]
@@ -345,7 +364,7 @@ def _already_logged_dedup(dedup_key: str, channel: str) -> bool:
             {
                 "dedup_key": dedup_key,
                 "channel": channel,
-                "delivery_status": ["in", [STATUS_SENT, STATUS_ARCHIVED]],
+                "delivery_status": STATUS_ARCHIVED if channel == CHANNEL_INTERNAL else STATUS_SENT,
             },
         )
     )
@@ -497,6 +516,7 @@ def scan_and_dispatch_due_reminders(
             "closed_stale": 0,
             "silenced": 0,
             "reminded": 0,
+            "escalation_attempted": 0,
             "escalated": 0,
             "logs": [],
         }
@@ -525,6 +545,7 @@ def scan_and_dispatch_due_reminders(
         "closed_stale": 0,
         "silenced": 0,
         "reminded": 0,
+        "escalation_attempted": 0,
         "escalated": 0,
     }
     created_logs: list[str] = []
@@ -638,13 +659,23 @@ def scan_and_dispatch_due_reminders(
                     now=current_now,
                 )
             )
-            timer_updates.update(
+            # An archive or a failed attempt is not a delivered escalation.
+            if frappe.db.exists(
+                "SO Reminder Log",
                 {
-                    "is_escalated": 1,
-                    "escalated_at": current_now,
-                }
-            )
-            summary_counts["escalated"] += 1
+                    "dedup_key": esc_msg.dedup_key,
+                    "channel": ["in", [CHANNEL_SMTP, CHANNEL_WECOM]],
+                    "delivery_status": ["in", [STATUS_SENT, STATUS_FAILED]],
+                    "sent_at": current_now,
+                },
+            ):
+                summary_counts["escalation_attempted"] += 1
+            if any(
+                _already_logged_dedup(esc_msg.dedup_key, channel)
+                for channel in (CHANNEL_SMTP, CHANNEL_WECOM)
+            ):
+                timer_updates.update({"is_escalated": 1, "escalated_at": current_now})
+                summary_counts["escalated"] += 1
 
         if timer_updates:
             frappe.db.set_value("SO Reminder Timer", timer.name, timer_updates)
